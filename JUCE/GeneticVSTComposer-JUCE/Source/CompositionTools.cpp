@@ -441,6 +441,53 @@ Clip developMotif(const Clip& input, DevelopmentAction action, const Settings& s
     return result;
 }
 
+Clip developSection(const Clip& input, DevelopmentAction action, const Settings& settings,
+                    float energyValue, float contrastValue, uint32_t seed) {
+    const double energy = unit(energyValue), contrast = unit(contrastValue);
+    if (energy == 0.5 && contrast == 0)
+        return input;
+    auto source = input;
+    sanitise(source);
+    if (!source.count)
+        return source;
+    auto s = settings;
+    // Build a pitch proposal on the original rhythm, then control its departure explicitly.
+    s.lockRhythm = true;
+    const auto proposal = developMotif(source, action, s, seed);
+    auto result = source;
+    const int hookCount = settings.creative && settings.creative->preserveHook
+                              ? std::min(settings.creative->hook.count, std::max(1, source.count / 3)) : 0;
+    for (int i = 0; i < result.count; ++i) {
+        auto& note = result.notes[size_t(i)];
+        if (!editable(note, settings) || i < hookCount)
+            continue;
+        const int target = int(std::lround(note.pitch + contrast * (proposal.notes[size_t(i)].pitch - note.pitch)));
+        if (contrast > 0 && target != note.pitch && settings.mode != 1) {
+            note.pitch = fitted(target, note.start, meterFor(source, settings),
+                                action == DevelopmentAction::Finish && i + 1 == result.count);
+            note.cents = 0;
+        }
+        const int accent = metricWeight(note.start, meterFor(source, settings));
+        note.velocity = std::clamp(note.velocity + int(std::lround((energy - 0.5) * (24 + 6 * accent))), 1, 127);
+    }
+    // Treat a captured hook as protected also during rhythmic shaping.
+    for (int i = 0; i < hookCount; ++i)
+        result.notes[size_t(i)].locked = true;
+    const double start = settings.regionOnly ? settings.regionStart : 0;
+    const double end = settings.regionOnly ? settings.regionEnd : source.length;
+    if (std::abs(energy - 0.5) > 1e-6)
+        result = adjustPhrase(result, start, end, energy > 0.5 ? PhraseAdjustment::Denser
+                                                             : PhraseAdjustment::Sparser,
+                              settings, std::abs(energy - 0.5) * 2);
+    if (contrast > 0.5 && action != DevelopmentAction::Finish)
+        result = adjustPhrase(result, start, end, PhraseAdjustment::MoreSyncopation, settings, contrast - 0.5);
+    for (int i = 0; i < hookCount; ++i)
+        result.notes[size_t(i)].locked = source.notes[size_t(i)].locked;
+    result.family = action == DevelopmentAction::Answer ? 1 : action == DevelopmentAction::Contrast ? 2 : 0;
+    retainProtected(result, source, settings);
+    return result;
+}
+
 double musicalSimilarity(const Clip& a, const Clip& b) {
     const int na = std::min(32, std::clamp(a.count, 0, maxNotes));
     const int nb = std::min(32, std::clamp(b.count, 0, maxNotes));

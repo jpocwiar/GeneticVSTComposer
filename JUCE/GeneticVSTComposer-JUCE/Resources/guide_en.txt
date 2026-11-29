@@ -9,7 +9,7 @@ Drag the piano roll onto an instrument track, or use Drag MIDI / Export. Clickin
 
 Phrase type: Riff ½ bar, Riff 1 bar and Riff 2 bars repeat a cell of half a bar, one bar or two bars; Motif builds a returning theme and Melody develops the whole phrase. A phrase may enter after a short rest, like a riff that starts on the "and". New notes take their velocity from the meter: bar starts and the other beats sound louder than the notes between them.
 
-Diversity shapes pitch and interval variety. Melody motion shapes melodic movement and register; its automation parameter remains Dynamics. Jazziness adds chromatic freedom. Valence favours brighter consonance and contour. Arousal shapes rhythmic energy and register. Weirdness adds unexpected accents and leaps. Pause Amount leaves space. Density sets note activity, also influenced by Arousal. These are scoring preferences with the original plugin's names; the new engine does not reproduce the old weights 1:1.
+Character starts with Density (note activity), Rests (silence), Syncopation (weaker metric positions), Pitch movement (interval size) and Tension (harmonic freedom). Change amount applies to Evolve. More controls exposes pitch/rhythmic variety and the combined brightness, energy and surprise biases. Character guides the next search; Swing, Gate and Humanize affect playback/export immediately. Pitch movement now has independent automation; Dynamics controls note-length variety. Existing automation IDs and ranges remain available.
 
 The header MIDI trace shows actual emitted note events; OUT meters the internal audio output. Piano keys respond to emitted notes. Turn Motion off in the bottom bar for reduced animation while transport and level indicators remain active.
 
@@ -23,6 +23,8 @@ Drag across the top bar-number ruler to select a time range. The green strip mar
 Selecting time automatically focuses playback on that section. Press Play: only notes starting inside the selection play, with note-offs at the range end. Moving the selection updates the loop. Double-click the ruler or click Whole phrase below the piano roll to clear the selection.
 
 The main Evolve selected action becomes Optimise range when time is selected. It runs the genetic search on that section of the current variation using the current evolution and harmony settings. Each loop respects the same scope. The rest of the melody, locked notes and other variations remain unchanged. Undo restores the previous phrase.
+
+Preview change: choose Denser, Sparser, More/Less syncopation or More/Less pitch movement. The deterministic edit affects the selected range or whole phrase. Play to listen, then Keep preview or Discard. Keeping creates one undo step; unaccepted previews are excluded from saved state. Keep rhythm blocks timing edits; locked notes and notes outside the range are protected. If no valid change fits the grid and locks, the action reports that.
 
 Simplify thins the selection. More movement increases melodic movement. Answer creates a contrasting response. Resolve steers the ending towards a stable scale or chord tone.
 
@@ -114,7 +116,7 @@ Play through Internal sound, then drag Drag MIDI onto your instrument track in S
 
 Follow DAW synchronises playback position, tempo, start and stop with the host. Play automatically disables Follow DAW and enables Internal sound for independent preview. Turn Follow DAW off for MIDI-note triggering too. Disable Internal sound when another instrument receives the MIDI output. MIDI routing availability depends on the plugin format and host setup.
 
-MIDI 48–59: hold to trigger variations 1–12.
+In the conventional melody bank, hold MIDI notes 48–59 to trigger variations 1–12.
 MIDI 60–127: transpose; 60 means original pitch. DAW octave names may differ.
 
 Space: Play / Stop (Play enables the internal sound and turns Follow DAW off).
@@ -141,6 +143,20 @@ Pitch bend (mono): channel 1, for a single melody voice. Set the receiving synth
 MPE: one note per channel 2–16, at ±48. The receiving instrument must support MPE.
 
 Export and Drag MIDI include the tuning messages. Internal preview needs no MIDI setup. Chords stay in 12-TET and use a separate sound layer, so melody pitch bends do not detune them. Enable With chords on Melody to hear both layers together.
+
+MELODY AND CHORDS IN ANOTHER TUNING
+
+Open Microtonal, or choose Compose in EDO or ratios from Tuning / MIDI. Under Tuning / starting point, choose 19-EDO / seven scale degrees. Scale steps favours melodies moving to neighbouring palette degrees and chords built from alternate degrees. On Chords choose New chords + melody, then Play together. Try 4:5:6:7 and generate another pair to hear how Harmonic series favours voices near the overtones of a common fundamental.
+
+You can choose the tuning, degree palette and rules separately. For EDO try five or seven degrees from fifths, or enter increasing degree numbers starting at 0 and choose Use degrees. In 19-EDO the seven-degree preset gives 0 3 6 8 11 14 17. An empty field uses all degrees. The settings apply to the next search. To hear a familiar phrase in the tuning, select a variation on the main Melody page, then choose Copy Melody into slot on Microtonal. The copy retains onsets, lengths, accents and locks. Each pitch moves to the nearest available degree in the chosen register. Undo restores the destination.
+
+Open Live to see all twelve pads. A progress bar on the playing pad tracks the current loop. Play melody auditions the selected variation. Play chords auditions the shared chord sequence. Choose Play together, then tap another pad to hear that melody over the same chords. The pads are inactive while chords play solo. After stopping the chords, a pad prepares a variation for Play melody or Play together. DAW Play resumes the last source. Switch among Live, Melody and Chords while listening. Click the active transport button to stop. With Follow DAW on, the next DAW start resumes playback.
+
+Click a pad or use the number row (1–9, 0, -, =) while the editor has keyboard focus. For a controller, route its MIDI to the plugin and turn on MIDI pads 48–59 in Live. MIDI note 48 selects variation 1, up to 59 for variation 12. The mapping starts off. While stopped, tap a pad to prepare the variation, then press Play or start the DAW. You can release the pad as soon as you select a phrase.
+
+Turn on Switch at loop to queue the next variation. The pads show which one is playing and which will enter at the end of the loop. Pick another to change the request, or pick the sounding one to cancel. Turn Switch at loop off for an immediate change. An empty slot or a variation that cannot play with the current chords preserves the sounding phrase and any valid queued switch. For a tuning mismatch, open Chords and choose Melody from chords to generate compatible variations.
+
+During generation you can switch variations, pin a phrase you want to keep, or adjust Swing and Gate. The search keeps running and honours the pins when it writes the bank. Changing the tuning or degree palette cancels the old search.
 
 ## 10. Genetic search
 GENETIC SEARCH, METER AND PROGRESSIONS
@@ -199,9 +215,9 @@ SECTIONS
 
 Build sections from idea creates a theme, development, contrast and return, with independent melodies, harmony and exact chord voicings. Select a section card, rename it and set its bar count. Extending repeats existing material; shortening crops the end. A shorter length is rejected if it would remove or truncate a locked note. Earlier and Later reorder sections while keeping their contents. + Section adds the current Melody-bank idea; Remove deletes the selected section. Undo restores edits.
 
-Energy and Contrast guide the next section development. Enter chord:beats, for example Cm:4 Fm:4 G7:4 Cm:4, then Apply chords. The harmony repeats/crops to the section length. Develop section fits its melody to these chords. An empty chord field removes section harmony. Enable Edit notes for direct piano-roll editing; Shift-click or L locks a note.
+Energy controls note activity and accent strength on the next section development; 50% is neutral. Contrast controls pitch departure from the source and adds rhythmic departure above 50%. Zero Contrast with neutral Energy preserves the source before explicit harmony adaptation. Keep rhythm protects timing; locks and the captured opening motif stay exact. Enter chord:beats, for example Cm:4 Fm:4 G7:4 Cm:4, then Apply chords. The harmony repeats/crops to the section length. Develop section fits its melody to these chords. An empty chord field removes section harmony. Enable Edit notes for direct piano-roll editing; Shift-click or L locks a note.
 
-Play section loops the selected part. Play all performs the whole composition once. Space on Sections starts/stops the whole composition; Stop, global Stop all and Esc release playback. Export composition writes melody and chord MIDI tracks with section markers. Dragging the piano roll exports only the displayed section melody, starting at zero.
+New instances start with Follow DAW and Host meter enabled. Entering a meter selects it manually while tempo and transport can continue to follow the project. Play section loops the selected part. Play all selects the complete form on the song timeline, starting at project beat zero. With transport stopped, select a source and press Play in the DAW. Seeking moves to the corresponding section and picks up sustained notes. A DAW project can recall its armed form or section. Local audition is available without a host transport. Space on Sections selects or stops the complete composition. Export composition writes melody and chord MIDI tracks with section markers.
 
 A composition can hold eight sections. Each section supports up to 512 notes, 128 quarter-note beats and 64 chord events. Playback/export retains all sections without reducing them to a single 512-note clip. Notes, harmony, order and metadata are saved with the project.
 
@@ -212,4 +228,4 @@ Import separate drum and bass MIDI references on Context / AI. Context influence
 The experimental local AI provider needs a separately prepared runtime. Run scripts/setup-ai-midi.sh once from the repository, then select its Python executable through AI environment. Generate AI ideas creates a MIDI proposal and develops it with the native engine. Cancel stops a running request; failure keeps the previous bank. An interpreter path restored from a project is only a chooser hint and is never automatically trusted or executed. Select a prepared runtime when required, or use your default local installation. Full setup is documented in docs/AI_MIDI.md. Ordinary generation and playback need no network connection.
 
 ## Interface size
-UI below the character controls offers Fit screen and text scaling. The choice is remembered locally. Internal sound can be off while both melody MIDI and Chord MIDI feed external instruments; Chord MIDI uses channel 16 and stays unavailable while MPE uses channels 2–16.
+The UI percentage beside the language button opens zoom and Fit screen on every workspace, including during playback. The choice is remembered locally. Internal sound can be off while both melody MIDI and Chord MIDI feed external instruments; Chord MIDI uses channel 16 and stays unavailable while MPE uses channels 2–16.

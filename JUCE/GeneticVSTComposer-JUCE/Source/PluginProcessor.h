@@ -93,6 +93,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     juce::Result developCompositionSection(int action);
     void auditionComposition(bool allSections);
     void stopComposition();
+    bool compositionArmed() const { return compositionRequested.load(); }
     bool isCompositionPlaying() const { return compositionPlaying.load(); }
     int audibleCompositionSection() const { return heardCompositionSection.load(); }
     juce::Result exportCompositionMidi(const juce::File&) const;
@@ -111,13 +112,30 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
         microtonal::Stats chordStats;
     };
     MicrotonalWorkspace microtonalSnapshot() const;
+    microtonal::Stats microtonalSearchStats(bool chords) const;
+    juce::Result copyMelodyToMicrotonal();
     juce::Result setMicrotonalSettings(const microtonal::Settings&);
+    template <typename T>
+    juce::Result setMicrotonalSetting(T microtonal::Settings::* field, T value) {
+        std::lock_guard<std::mutex> lock(documentMutex);
+        auto next = microWorkspace.settings;
+        next.*field = value;
+        return setMicrotonalSettingsLocked(next);
+    }
     void generateMicrotonal(bool evolve);
     void generateMicrotonalChords(bool withMelody = false);
     void generateMicrotonalFromChords();
     juce::Result setMicrotonalChordSettings(const microtonal::ChordSettings&);
     juce::Result revoiceMicrotonalChords();
-    void selectMicrotonalVariation(int);
+    juce::Result selectMicrotonalVariation(int, bool performancePad = false);
+    juce::Result microtonalPairAvailability() const;
+    int audibleMicrotonalVariation() const {
+        return isMicrotonalMode() && isPlaying() ? heardMicroSlot.load() : -1;
+    }
+    int queuedMicrotonalVariation() const {
+        return isMicrotonalMode() && isPlaying() ? queuedMicroSlot.load() : -1;
+    }
+    float microtonalLoopProgress() const { return microLoopProgress.load(std::memory_order_relaxed); }
     void pinMicrotonalVariation(int);
     void undoMicrotonal();
     void redoMicrotonal();
@@ -126,6 +144,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     void setMicrotonalClip(microtonal::Clip);
     void setMicrotonalMode(bool);
     bool isMicrotonalMode() const { return microtonalMode.load(); }
+    int microtonalPlaybackSource() const { return microPlaybackSource.load(); }
     void startMicrotonalAudition(int source = 0);
     void stopMicrotonalAudition();
     juce::Result exportMicrotonalMidi(const juce::File&, int source = 0) const;
@@ -188,6 +207,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     bool isPlaying() const { return playing.load(); }
     double playPosition() const { return playBeat.load(); }
     double tempo() const { return displayTempo.load(); }
+    double reportedHostTempo() const { return hostBpm.load(std::memory_order_relaxed); }
     struct VisualState {
         std::array<float, 128> notes{};
         // Emitted MIDI pitch -> note index in the audible clip, or -1 after note-off.
@@ -208,6 +228,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     int interfaceLanguageIndex() const { return interfaceLanguage.load(); }
     void applyPreset(int index);
     juce::Result applyRegion(double start, double end, composer::RegionAction);
+    juce::Result previewAdjustment(double start, double end, composer::PhraseAdjustment);
     bool microtonesEnabled() const { return cached.microEnabled->load() > 0.5f; }
     int tuningIndex() const { return microtonesEnabled() ? std::max(1, int(cached.tuning->load())) : 0; }
     // MIDI encoding of microtonal pitches: 0 is plain 12-TET (tuning off), 1 pitch bend on
@@ -297,7 +318,8 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
         composer::Clip parent;
         std::vector<composer::Clip> mates;
         uint64_t startContent = 0;
-        uint64_t startRevision = 0; // Independent microtonal workspace revision.
+        uint64_t startRevision = 0; // Changes to the microtonal search inputs.
+        int microStartSlot = 0;
         bool useParent = false;
         bool evolve = false;
         bool selectBest = false;
@@ -309,20 +331,30 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     void submitSearch(SearchJob);
     void performAiSearch(const SearchJob&);
     void performMicrotonalSearch(const SearchJob&);
-    void publishMicrotonalLocked();
+    void commitMicrotonalSearchLocked(const SearchJob&, const microtonal::Settings&, const microtonal::Clip& chords,
+                                      std::vector<microtonal::Clip>& melodies);
+    void publishMicrotonalLocked(bool searchInputsChanged = true, bool padClipsChanged = true);
+    juce::Result setMicrotonalSettingsLocked(const microtonal::Settings&);
     juce::ValueTree microtonalStateLocked() const;
     static bool readMicrotonalState(const juce::ValueTree&, MicrotonalWorkspace&);
-    void processMicrotonalBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&);
+    struct HostTransport {
+        bool available = false, playing = false, hasPpq = false;
+        double bpm = 0, ppq = 0, barAlignedPpq = 0;
+    };
+    HostTransport readHostTransport() noexcept;
+    std::atomic<bool> hostHadTransport{false};
+    void processMicrotonalBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&, const HostTransport&);
     void beginMicrotonalSearch(bool evolve, int action);
     void pushMicrotonalHistoryLocked();
-    microtonal::Clip microtonalPlaybackClipLocked(int source) const;
+    microtonal::Clip microtonalPlaybackClipLocked(int source, const microtonal::Clip* variation = nullptr,
+                                                  std::string* error = nullptr) const;
     void assignStatusLocked(const juce::String&);
     composer::Settings settings() const;
     std::shared_ptr<const composer::CreativeContext> creativeContextLocked() const;
     juce::ValueTree compositionStateLocked() const;
     static bool readCompositionState(const juce::ValueTree&, CompositionWorkspace&);
-    void processCompositionBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&);
-    void rebuildCompositionScheduleLocked(bool allSections);
+    void processCompositionBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&, const HostTransport&);
+    void rebuildCompositionScheduleLocked(int sectionToLoop, bool waitForHost = false);
     void publishLocked();
     // contentChange is false for edits a running search cannot conflict with, such as pinning.
     void pushHistoryLocked(bool contentChange = true);
@@ -337,6 +369,8 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     void addMusicalMeta(juce::MidiMessageSequence&, const composer::Clip&) const;
     void timerCallback() override;
     void applyHostMeter();
+    bool applyMicrotonalHostMeterLocked();
+    juce::MidiMessage midiTempo(bool follow, double localBpm) const;
     bool selectBestOnFinish = false;
     void appendClipMidi(juce::MidiMessageSequence&, const composer::Clip&, bool alreadyRendered,
                         bool plainMidi) const;
@@ -360,7 +394,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
         std::array<double, 8> origins{};
         int melodyCount = 0, chordCount = 0, sections = 0;
         double length = 0;
-        bool loop = false;
+        bool loop = false, waitForHost = false;
     };
     // Allocated during construction; publication never allocates in the audio callback.
     std::unique_ptr<CompositionSchedule> pendingComposition, audioComposition;
@@ -376,18 +410,34 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     std::atomic<bool> microSearchActive{false};
     std::atomic<bool> microEvolveRequested{false};
     std::atomic<uint64_t> microRevision{1};
+    uint64_t microSearchRevision = 0; // Protected by documentMutex.
     struct MicroPlaybackSnapshot {
         microtonal::Settings settings;
         microtonal::Clip clip;
+        int source = 0, slot = 0;
     };
     MicroPlaybackSnapshot pendingMicro, audioMicro;
-    int microPlaybackSource = 0;
+    // When pads are armed, prepare playable solo/combined variations outside the callback.
+    std::unique_ptr<microtonal::Bank> pendingMicroPads, audioMicroPads;
+    bool newMicroPads = false;
+    // High bits identify the published playback snapshot. Low four bits are its latest selected slot.
+    std::atomic<uint64_t> microPadSelection{0};
+    int requestedMicroSlot() const { return int(microPadSelection.load() & 15); }
+    void applyMicroPadSelectionLocked();
+    bool requestMicroPad(int key, bool transportRunning);
+    microtonal::Clip soundingMicroClip;
+    int soundingMicroSource = 0, soundingMicroSlot = -1;
+    bool microClipPending = false, microLoopBoundary = false;
+    std::atomic<int> heardMicroSlot{-1}, queuedMicroSlot{-1};
+    std::atomic<float> microLoopProgress{0};
+    std::atomic<int> microPlaybackSource{0};
     std::deque<MicrotonalWorkspace> microUndo, microRedo;
     uint64_t pendingMicroRevision = 0, audioMicroRevision = 0;
     bool audioMicrotonalMode = false;
-    double microPhase = 0, microExpectedPpq = 0;
+    double microPhase = 0, microElapsed = 0, microExpectedPpq = 0;
     int nextMicroNote = 0;
-    bool microWasRunning = false, microWasHostPlaying = false;
+    bool microWasRunning = false, microWasHostPlaying = false, microHadHostPpq = false;
+    std::atomic<bool> microHostMuted{false};
     composer::Bank bank;
     composer::Harmony customHarmony;
     composer::Clip grooveReference, comparison, draft, chordClip;
@@ -426,7 +476,8 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     std::array<int, 16> groups{};
     int groupCount = 0, groupUnit = 4;
     int arrangementForm = 0;
-    std::atomic<int> hostNumerator{0}, hostDenominator{0};
+    std::atomic<int> hostMeterSignature{0};
+    std::atomic<double> hostBpm{0};
     std::atomic<bool> evolveLoopRequested{false};
     static constexpr int captureCapacity = 65536;
     struct CaptureEvent {
@@ -458,8 +509,8 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     int audioSelection = -1, nextNote = 0, trigger = -1, transpose = 0;
     bool audioCompare = false, audioDraftActive = false, loopBoundary = false;
     bool audioChordPreview = false;
-    bool wasPlaying = false, wasHostPlaying = false, lastFollow = false;
-    double phase = 0, expectedPpq = 0, rate = 44100;
+    bool wasPlaying = false, wasHostPlaying = false, hadHostPpq = false, lastFollow = false;
+    double phase = 0, expectedPpq = 0, captureClock = 0, rate = 44100;
     std::array<bool, 12> heldTriggers{};
     std::array<bool, 128> heldTranspose{};
     struct Voice {

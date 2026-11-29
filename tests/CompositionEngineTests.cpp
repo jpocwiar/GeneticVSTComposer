@@ -82,6 +82,109 @@ void testDevelopmentAndProtection() {
     }
     check(augmented && diminished, "development never produced rhythmic augmentation or diminution");
 }
+void testDirectionalControls() {
+    auto source = motif();
+    source.notes[3].locked = true;
+    source.notes[3].cents = 25;
+    Settings s;
+    for (auto action : {PhraseAdjustment::Denser, PhraseAdjustment::Sparser, PhraseAdjustment::MoreSyncopation,
+                        PhraseAdjustment::LessSyncopation, PhraseAdjustment::MoreMovement, PhraseAdjustment::LessMovement}) {
+        const auto result = adjustPhrase(source, 1.0, 6.0, action, s);
+        check(sameClip(result, adjustPhrase(source, 1.0, 6.0, action, s)), "directional edits are not reproducible");
+        for (int i = 0; i < source.count; ++i) {
+            const auto& n = source.notes[size_t(i)];
+            if (n.locked || n.start < 1 || n.start >= 6)
+                check(std::any_of(result.notes.begin(), result.notes.begin() + result.count,
+                                  [&](const Note& x) { return sameNote(n, x); }), "directional edit changed protected material");
+        }
+        s.lockRhythm = true;
+        const auto protectedResult = adjustPhrase(source, 0, source.length, action, s);
+        check(protectedResult.count == source.count, "Keep rhythm lost note count in a directional edit");
+        for (int i = 0; i < source.count; ++i)
+            check(protectedResult.notes[size_t(i)].start == source.notes[size_t(i)].start &&
+                      protectedResult.notes[size_t(i)].duration == source.notes[size_t(i)].duration,
+                  "Keep rhythm lost timing in a directional edit");
+        s.lockRhythm = false;
+    }
+    source = {};
+    source.length = 4;
+    source.count = 8;
+    source.grid = 0.25;
+    for (int i = 0; i < source.count; ++i)
+        source.notes[size_t(i)] = {i * .5, .25, 60 + (i % 3) * 4, 90, false};
+    const auto denser = adjustPhrase(source, 0, 4, PhraseAdjustment::Denser, s);
+    check(denser.count > source.count, "density shaping cannot fill available gaps");
+    auto packed = source;
+    packed.length = 2;
+    for (int i = 0; i < packed.count; ++i) packed.notes[size_t(i)].start = i * .25;
+    check(sameClip(adjustPhrase(packed, 0, 2, PhraseAdjustment::Denser, s), packed),
+          "density shaping invented a note in an unavailable subdivision");
+    for (int i = 0; i < source.count; ++i)
+        source.notes[size_t(i)].duration = .5;
+    const auto busy = adjustPhrase(source, 0, 4, PhraseAdjustment::Denser, s);
+    const auto sparse = adjustPhrase(source, 0, 4, PhraseAdjustment::Sparser, s);
+    check(busy.count > source.count && sparse.count < source.count, "density shaping does not change onset count directionally");
+    source.count = 4;
+    for (int i = 0; i < source.count; ++i)
+        source.notes[size_t(i)] = {double(i), .25, 60, 90, false};
+    const auto syncopated = adjustPhrase(source, 0, 4, PhraseAdjustment::MoreSyncopation, s, 1);
+    check(analysePhrase(syncopated, s).offbeatRatio > analysePhrase(source, s).offbeatRatio,
+          "more syncopation did not move onsets off the beats");
+    const auto straight = adjustPhrase(syncopated, 0, 4, PhraseAdjustment::LessSyncopation, s, 1);
+    check(analysePhrase(straight, s).offbeatRatio < analysePhrase(syncopated, s).offbeatRatio,
+          "less syncopation did not restore stronger positions");
+}
+void testSectionControlSensitivity() {
+    auto source = motif();
+    source.grid = .125;
+    source.notes[3].locked = true;
+    Settings s;
+    s.creative = std::make_shared<CreativeContext>();
+    for (auto action : {DevelopmentAction::Develop, DevelopmentAction::Answer, DevelopmentAction::Contrast, DevelopmentAction::Finish}) {
+        const auto calm = developSection(source, action, s, 0, .5f, 42);
+        const auto active = developSection(source, action, s, 1, .5f, 42);
+        check(active.count > calm.count, "section Energy does not control note activity");
+        double calmVelocity = 0, activeVelocity = 0;
+        for (int i = 0; i < calm.count; ++i) calmVelocity += calm.notes[size_t(i)].velocity / double(calm.count);
+        for (int i = 0; i < active.count; ++i) activeVelocity += active.notes[size_t(i)].velocity / double(active.count);
+        check(activeVelocity > calmVelocity, "section Energy does not control accents");
+        check(sameClip(developSection(source, action, s, .5f, 0, 42), source),
+              "zero Contrast with neutral Energy does not preserve the source");
+        const auto contrast = developSection(source, action, s, .5f, 1, 42);
+        check(!sameClip(contrast, source), "section Contrast does not develop the idea");
+        check(sameClip(active, developSection(source, action, s, 1, .5f, 42)), "section development is not repeatable");
+        for (const auto& result : {calm, active, contrast})
+            check(std::any_of(result.notes.begin(), result.notes.begin() + result.count,
+                              [&](const Note& n) { return sameNote(n, source.notes[3]); }),
+                  "section controls changed a locked note");
+        s.lockRhythm = true;
+        const auto timed = developSection(source, action, s, 1, 1, 42);
+        check(timed.count == source.count, "section Energy bypassed Keep rhythm");
+        for (int i = 0; i < source.count; ++i)
+            check(timed.notes[size_t(i)].start == source.notes[size_t(i)].start &&
+                      timed.notes[size_t(i)].duration == source.notes[size_t(i)].duration,
+                  "section controls bypassed protected timing");
+        s.lockRhythm = false;
+    }
+}
+void testIndependentMelodicMotion() {
+    std::atomic<bool> cancelled{false};
+    double smallIntervals = 0, largeIntervals = 0;
+    for (uint32_t seed = 1; seed <= 8; ++seed) {
+        Settings s;
+        s.phraseType = 2;
+        s.population = 32;
+        s.generations = 24;
+        s.seed = seed;
+        s.motion = 0;
+        const auto calm = generate(s, nullptr, cancelled).front();
+        smallIntervals += analysePhrase(calm, s).meanIntervalCents;
+        s.motion = 1;
+        const auto moving = generate(s, nullptr, cancelled).front();
+        largeIntervals += analysePhrase(moving, s).meanIntervalCents;
+    }
+    check(largeIntervals > smallIntervals * 1.5, "Pitch movement does not audibly widen melodic intervals");
+}
 void testRelativeIdentityAndPreferences() {
     const auto original = motif();
     auto shifted = original;
@@ -234,6 +337,9 @@ void testCreativeSearch() {
 
 void runCompositionEngineTests() {
     testDevelopmentAndProtection();
+    testDirectionalControls();
+    testSectionControlSensitivity();
+    testIndependentMelodicMotion();
     testRelativeIdentityAndPreferences();
     testContextAndGestures();
     testCreativeSearch();

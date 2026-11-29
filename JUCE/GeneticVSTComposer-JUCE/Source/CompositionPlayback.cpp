@@ -5,12 +5,13 @@
 
 using Processor = GeneticVSTComposerJUCEAudioProcessor;
 
-void Processor::rebuildCompositionScheduleLocked(bool allSections) {
+void Processor::rebuildCompositionScheduleLocked(int sectionToLoop, bool waitForHost) {
     auto schedule = std::make_unique<CompositionSchedule>();
-    schedule->loop = !allSections;
+    schedule->loop = sectionToLoop >= 0;
+    schedule->waitForHost = waitForHost;
     double origin = 0;
     for (int index = 0; index < int(composition.sections.size()); ++index) {
-        if (!allSections && index != composition.selected)
+        if (schedule->loop && index != sectionToLoop)
             continue;
         const auto& section = composition.sections[size_t(index)];
         const int position = schedule->sections++;
@@ -48,26 +49,29 @@ void Processor::auditionComposition(bool allSections) {
             assignStatusLocked("Create composition sections first.");
             return;
         }
-        rebuildCompositionScheduleLocked(allSections);
+        const bool useHost = cached.follow->load() > 0.5f && hostHadTransport.load();
+        rebuildCompositionScheduleLocked(allSections ? -1 : composition.selected, useHost);
     }
-    setParameter("follow", 0);
-    setParameter("monitor", 1);
-    if (param("volume") <= 0)
-        setParameter("volume", 0.65f);
+    if (cached.follow->load() <= 0.5f) {
+        setParameter("monitor", 1);
+        if (param("volume") <= 0)
+            setParameter("volume", 0.65f);
+    }
     microtonalMode.store(false);
     preview.store(false);
     chordPreview.store(false);
     panicRequested.store(false);
     compositionRequested.store(true);
     compositionSourceSelected.store(true);
-    setStatus(allSections ? "Playing the complete composition."
-                          : "Looping the selected composition section.");
+    setStatus(allSections ? "Complete composition selected for playback."
+                          : "Selected section set to loop.");
 }
 void Processor::stopComposition() {
     compositionRequested.store(false);
 }
 
-void Processor::processCompositionBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi) {
+void Processor::processCompositionBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi,
+                                       const HostTransport& host) {
     bool changed = false;
     {
         juce::SpinLock::ScopedTryLockType lock(exchangeLock);
@@ -77,6 +81,7 @@ void Processor::processCompositionBlock(juce::AudioBuffer<float>& audio, juce::M
             changed = true;
         }
     }
+    const bool entering = !audioCompositionMode;
     const bool panicNow = panicRequested.exchange(false);
     if (!audioCompositionMode || changed || panicNow || (!compositionRequested.load() && wasPlaying)) {
         allOff(0, outputMidi);
@@ -98,10 +103,9 @@ void Processor::processCompositionBlock(juce::AudioBuffer<float>& audio, juce::M
         heardChordPreview.store(false);
         heardComparison.store(false);
     }
-    if (panicNow)
-        compositionRequested.store(false);
     audioCompositionMode = compositionSourceSelected.load();
-    if (!audioCompositionMode || !compositionRequested.load() || audioComposition->length <= 0) {
+    if (panicNow || !audioCompositionMode || !compositionRequested.load() || audioComposition->length <= 0) {
+        wasHostPlaying = false;
         compositionPlaying.store(false);
         heardCompositionSection.store(-1);
         playing.store(false);
@@ -130,27 +134,20 @@ void Processor::processCompositionBlock(juce::AudioBuffer<float>& audio, juce::M
         note.start += audioComposition->origins[size_t(event.section)];
         return note;
     };
-    const bool follow = cached.follow->load() > 0.5f;
-    bool hostPlaying = false, hasPosition = false;
-    double bpm = cached.tempo->load(), ppq = 0;
-    if (auto* head = getPlayHead())
-        if (auto position = head->getPosition()) {
-            hostPlaying = position->getIsPlaying();
-            if (auto tempo = position->getBpm(); tempo && std::isfinite(*tempo) && *tempo > 0)
-                bpm = *tempo;
-            if (auto beat = position->getPpqPosition(); beat && std::isfinite(*beat)) {
-                ppq = *beat;
-                hasPosition = true;
-            }
-        }
-    bpm = std::clamp(bpm, 20.0, 400.0);
+    const bool follow = cached.follow->load() > 0.5f && host.available;
+    const bool hostPlaying = host.playing;
+    const double ppq = audioComposition->loop && cached.hostMeter->load() > 0.5f
+                           ? host.barAlignedPpq : host.ppq;
+    const double bpm = follow && host.bpm > 0 ? host.bpm : cached.tempo->load();
     displayTempo.store(bpm);
     const double step = bpm / (60.0 * rate);
-    if (follow && hasPosition && (!wasPlaying || std::abs(ppq - expectedPpq) > step * 2)) {
+    if (follow && hostPlaying && host.hasPpq &&
+        (entering || changed || !wasHostPlaying || !lastFollow || !hadHostPpq ||
+         std::abs(ppq - expectedPpq) > step * 2)) {
         allOff(0, outputMidi);
         stopChordLayer(0, outputMidi);
-        compositionPhase = audioComposition->loop ? std::fmod(std::max(0.0, ppq), audioComposition->length)
-                                                  : std::clamp(ppq, 0.0, audioComposition->length);
+        compositionPhase = audioComposition->loop ? loopPosition(ppq, audioComposition->length)
+                                                  : std::min(ppq, audioComposition->length);
         nextCompositionNote = nextCompositionChord = 0;
         if (hostPlaying && outputMode != 0 && !outputConfigured) {
             microtonalSetup(outputMode, outputBendRange,
@@ -177,8 +174,10 @@ void Processor::processCompositionBlock(juce::AudioBuffer<float>& audio, juce::M
     if (!sendChords)
         releaseChordMidi(0, outputMidi);
     float peak = 0;
+    const bool clockRunning = follow ? hostPlaying : !audioComposition->waitForHost || cached.follow->load() <= 0.5f;
     for (int sample = 0; sample < audio.getNumSamples(); ++sample) {
-        const bool run = compositionRequested.load() && (!follow || hostPlaying) &&
+        const bool transportRunning = compositionRequested.load() && clockRunning;
+        const bool run = transportRunning && compositionPhase >= -step * 0.5 &&
                          (audioComposition->loop || compositionPhase < audioComposition->length);
         if (!run && wasPlaying) {
             allOff(sample, outputMidi);
@@ -254,13 +253,14 @@ void Processor::processCompositionBlock(juce::AudioBuffer<float>& audio, juce::M
         for (int channel = 0; channel < audio.getNumChannels(); ++channel)
             audio.setSample(channel, sample, channel == 1 ? right : left);
         peak = std::max({peak, std::abs(left), std::abs(right)});
-        if (run) {
+        if (run || (transportRunning && compositionPhase < 0)) {
             compositionPhase += step;
             if (compositionPhase >= audioComposition->length - step * 0.0001) {
                 allOff(sample, outputMidi);
                 stopChordLayer(sample, outputMidi);
                 if (audioComposition->loop) {
-                    compositionPhase = std::fmod(compositionPhase, audioComposition->length);
+                    compositionPhase = std::fmod(std::max(0.0, compositionPhase - audioComposition->length),
+                                                 audioComposition->length);
                     nextCompositionNote = nextCompositionChord = 0;
                 } else {
                     compositionPhase = audioComposition->length;
@@ -287,6 +287,9 @@ void Processor::processCompositionBlock(juce::AudioBuffer<float>& audio, juce::M
     playBeat.store(localBeat);
     heardChordLayer.store(heard >= 0 && audioComposition->chordCount > 0);
     expectedPpq = ppq + audio.getNumSamples() * step;
+    hadHostPpq = host.hasPpq;
+    wasHostPlaying = hostPlaying;
+    lastFollow = follow;
     midi.clear();
     midi.addEvents(outputMidi, 0, -1, 0);
     publishVisualState(peak);
@@ -302,7 +305,7 @@ juce::Result Processor::exportCompositionMidi(const juce::File& file) const {
     if (workspace.sections.empty())
         return juce::Result::fail("Create sections before exporting a composition.");
     juce::MidiMessageSequence melody, chords;
-    melody.addEvent(juce::MidiMessage::tempoMetaEvent(int(60000000.0 / tempo())));
+    melody.addEvent(midiTempo(cached.follow->load() > 0.5f, cached.tempo->load()));
     double origin = 0;
     for (const auto& section : workspace.sections) {
         auto meter =

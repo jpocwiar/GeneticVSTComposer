@@ -9,6 +9,7 @@ class MicrotonalComposerPanel : public juce::Component {
     ~MicrotonalComposerPanel() override;
     void refreshDisplay();
     void togglePlayback();
+    bool selectVariation(int slot);
     void resized() override;
     void paint(juce::Graphics&) override;
 

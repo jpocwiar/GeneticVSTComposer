@@ -128,6 +128,10 @@ struct CompositionPanel::Impl : public juce::Component {
         add(amount, "compose-context-amount");
         add(energy, "compose-section-energy");
         add(contrast, "compose-section-contrast");
+        energy.setTooltip(tr("Next section development: fewer or more notes and softer or stronger accents. Keep rhythm protects timing.",
+                             "Następne rozwinięcie sekcji: mniej lub więcej nut oraz słabsze lub mocniejsze akcenty. Zachowaj rytm chroni czasy."));
+        contrast.setTooltip(tr("Next section development: how far pitches and rhythm depart from this section. Zero with neutral Energy preserves the source.",
+                               "Następne rozwinięcie sekcji: jak daleko wysokości i rytm odchodzą od źródła. Zero przy neutralnej Energii zachowuje frazę."));
         identity.onDragEnd = [this] { report(processor.setMotifIdentity(float(identity.getValue()))); };
         amount.onDragEnd = [this] { report(processor.setContextAmount(float(amount.getValue()))); };
         energy.onDragEnd = contrast.onDragEnd = [this] { commitSection(); };
@@ -563,9 +567,12 @@ struct CompositionPanel::Impl : public juce::Component {
         }
         aiSummary.setText(aiStatus, juce::dontSendNotification);
         aiSummary.setTooltip(cachedAiAvailability);
-        summary.setText(juce::String(state.sections.size()) + tr(" sections / ", " sekcji / ") +
-                            tr("selected idea ", "wybrany pomysł ") + juce::String(slot + 1),
-                        juce::dontSendNotification);
+        auto summaryText = juce::String(state.sections.size()) + tr(" sections / ", " sekcji / ") +
+                           tr("selected idea ", "wybrany pomysł ") + juce::String(slot + 1);
+        if (processor.compositionArmed() && !processor.isCompositionPlaying() &&
+            processor.parameters.getRawParameterValue("follow")->load() > 0.5f)
+            summaryText += tr("   /   Armed for DAW", "   /   Gotowe dla DAW");
+        summary.setText(summaryText, juce::dontSendNotification);
         rollCaption.setText(page == 1 && hasSections
                                 ? tr("SECTION / ", "SEKCJA / ") + state.sections[size_t(state.selected)].name
                                 : tr("SELECTED IDEA / ", "WYBRANY POMYSŁ / ") +

@@ -84,6 +84,7 @@ class GeneticVSTComposerJUCEAudioProcessorEditor : public juce::AudioProcessorEd
     void showCompositionWorkspace();
     void refreshDisplay();
     void showWorkflowPage(int page);
+    void setInterfaceZoom(float);
 
   private:
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
@@ -113,7 +114,12 @@ class GeneticVSTComposerJUCEAudioProcessorEditor : public juce::AudioProcessorEd
     juce::TextButton searchDetails{"Search settings..."}, explainScore{"Explain score"};
     juce::Label searchInfo;
     bool explainingScore = false;
-    std::array<juce::Slider, 9> knobs;
+    std::array<juce::Slider, 11> knobs;
+    bool advancedCharacter = false;
+    juce::TextButton characterControls{"More controls"};
+    juce::Label characterHint;
+    juce::ComboBox phraseAdjustment;
+    juce::TextButton previewAdjustment{"Preview change"};
     juce::Slider low, high, swing, gate, humanize, tempo, volume;
     juce::ToggleButton snap{"Fit to scale"}, lockRhythm{"Keep rhythm"}, follow{"Follow DAW"},
         monitor{"Internal sound"}, withChords{"With chords"}, chordMidi{"Chord MIDI"}, microEnabled{"Microtones"};
@@ -144,6 +150,7 @@ class GeneticVSTComposerJUCEAudioProcessorEditor : public juce::AudioProcessorEd
         applyDraft{"Keep preview"}, discardDraft{"Discard"};
     juce::ComboBox rhythmSource, pitchSource, accentSource;
     juce::ComboBox tuning, microOutput;
+    juce::TextButton openFullTuning;
     juce::Slider bendRange;
     juce::Label microInfo;
     std::unique_ptr<ComposerGuide> guide;
@@ -184,12 +191,12 @@ class GeneticVSTComposerJUCEAudioProcessorEditor : public juce::AudioProcessorEd
     void storeInterfaceLanguage(int language);
     float layoutZoom() const noexcept;
     void showInterfaceSizeMenu();
-    void setInterfaceZoom(float);
     juce::String tr(const juce::String&) const;
     void startMidiDrag(juce::Component* source = nullptr);
     void refresh();
     void updateWorkflow();
     void updateMainPage();
+    void updateCharacterControls();
     void updateSelectionControls();
     juce::String microDescription() const;
     void report(const juce::Result&);

@@ -11,6 +11,7 @@ set(SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/JUCE/GeneticVSTComposer-JUCE/Source"
 add_library(composer_engine STATIC "${SOURCE_DIR}/ComposerEngine.cpp"
     "${SOURCE_DIR}/ChordGenerator.cpp" "${SOURCE_DIR}/ChordGenerator.h"
     "${SOURCE_DIR}/MelodyAdaptation.cpp"
+    "${SOURCE_DIR}/PhraseShaping.cpp"
     "${SOURCE_DIR}/CompositionTools.cpp" "${SOURCE_DIR}/CompositionTools.h"
     "${SOURCE_DIR}/MicrotonalEngine.cpp" "${SOURCE_DIR}/MicrotonalEngine.h"
     "${SOURCE_DIR}/HarmonicSearch.h" "${SOURCE_DIR}/HarmonyModelData.h")
@@ -99,6 +100,7 @@ target_sources(GeneticComposer PRIVATE
     "${SOURCE_DIR}/ComposerTheme.cpp" "${SOURCE_DIR}/ComposerTheme.h"
     "${SOURCE_DIR}/ChordComposerPanel.cpp" "${SOURCE_DIR}/ChordComposerPanel.h"
     "${SOURCE_DIR}/MicrotonalComposerPanel.cpp" "${SOURCE_DIR}/MicrotonalComposerPanel.h"
+    "${SOURCE_DIR}/MicrotonalVariationPad.h"
     "${SOURCE_DIR}/ActivityDisplay.cpp" "${SOURCE_DIR}/ActivityDisplay.h"
     "${SOURCE_DIR}/InterfaceText.cpp" "${SOURCE_DIR}/InterfaceText.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/libs/reverb-core/src/Fdn.cpp")

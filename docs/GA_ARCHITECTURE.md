@@ -2,6 +2,12 @@
 
 Ten dokument opisuje wersję 2.10 i bieżący kod `ComposerEngine.cpp` oraz testy `MusicalArchitectureTests.cpp`. Funkcja fitness jest zestawem jawnych heurystyk muzycznych. Wyższy wynik oznacza lepsze dopasowanie do tych heurystyk i ustawień, nie obiektywnie lepszą muzykę.
 
+## Praktyczne sterowanie
+
+Główny widok Charakter pokazuje Gęstość, Pauzy, Synkopowanie, Ruch melodii i Napięcie; Zakres zmian dotyczy ewolucji. Nowy parametr `melodicMotion` przekazuje `Settings::motion` i dodaje cel średniego interwału `60 + 440 × motion` centów. Ruch wysokości i docelowa rozpiętość korzystają z tej wartości, a `dynamics` steruje zróżnicowaniem długości nut. W bezpośrednim API ujemne `motion` zachowuje historyczne powiązanie z Dynamics. Dotychczasowe identyfikatory i zakresy automatyzacji pozostają dostępne.
+
+`PhraseShaping.cpp` wykonuje powtarzalne zmiany gęstości, położenia względem pulsu i wielkości interwałów w zadanym zakresie. Procesor publikuje je jako podgląd z Zachowaj/Odrzuć i jednym krokiem Undo. `developSection` stosuje energię do aktywności i velocity, a kontrast do odejścia wysokości i rytmu od źródła. Blokady, chronione początki motywu i Keep rhythm mają pierwszeństwo. Szczegóły i workflow: [Practical controls](PRACTICAL_CONTROLS.md).
+
 ## Inspiracja i różnice wobec pierwotnego projektu
 
 W sąsiednim projekcie `Synthesize-music-from-description/generation/evolutionary.py` tryby `riff` i `short_riff` klasy **GeneticBassGenerator** optymalizują jeden takt, a `long_riff` dwa takty. Następnie powtarzają rytm i wysokości, dostosowując je do prym kolejnych akordów. Nie były to tryby bazowego generatora melodii. **GeneticMotifGenerator** ma osobne sposoby konstruowania motywu: cały takt, pół taktu z pauzą oraz krótszy fragment powtarzany dwa lub cztery razy. Aktywna funkcja `fitness_repeated_fragments` bazowego generatora nagradza powracające fragmenty obejmujące także pauzy i przedłużenia; mutacje kopiują fragmenty frazy.
@@ -173,7 +179,7 @@ Wartości w poniższych wzorach mają zakres 0–1. Density jest ponownie widocz
 - **Diversity** wspiera więcej różnych wysokości i nieco większy zakres propozycji mutacji. Umiarkowanie zmniejsza wagę kosztu interwałów; nie wyłącza powtarzalnej architektury riffu.
 - **Jazziness** (`tension`) reguluje ścisłość dopasowania do skali i akordu oraz dopuszczanie ruchu chromatycznego. Własne akordy mogą zawierać dźwięki poza główną skalą.
 - **Pause amount** (`space`) wpływa na prawdopodobieństwo pauz podczas inicjalizacji i docelowy udział ciszy w ocenie.
-- **Dynamics** reguluje zróżnicowanie długości oraz zakresu wysokości, a nie poziom audio. Cel odchylenia `log2(duration)` wynosi `1.1 × Dynamics`; docelowy zakres frazy wynosi `min(High − Low, 4 + 6 × Dynamics + 8 × Arousal)` półtonów.
+- **Dynamics** reguluje zróżnicowanie długości oraz zakresu wysokości, a nie poziom audio. Cel odchylenia `log2(duration)` wynosi `1.1 × Dynamics`; docelowy zakres frazy wynosi `min(High − Low, 4 + 6 × Motion + 8 × Arousal)` półtonów.
 - **Valence** zwiększa wagę relacji konsonansowej do prymy, preferowany rejestr i udział ruchu w górę. Cel ruchu w górę wynosi `0.3 + 0.4 × Valence` wśród niezerowych interwałów wewnątrz frazy.
 - **Arousal** reguluje aktywność nutową i zakres rejestru. Efektywna gęstość to `clamp(Density + 0.65 × (Arousal − 0.5), 0, 1)`. Docelowy rejestr to środek Low/High, powiększony o `10 × (Valence − 0.5) + 4 × (Arousal − 0.5)` półtonów.
 - **Weirdness** zwiększa udział przesunięć względem pulsu i szansę szerszych skoków. Cel udziału offbeatów wynosi `clamp(Syncopation + 0.55 × (Weirdness − 0.1), 0, 1)`; offbeat to nuta poza uderzeniem metrum, czyli z `metricLevel < 2`. Twarde ograniczenia nut mikrotonowych pozostają aktywne.

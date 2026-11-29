@@ -23,6 +23,182 @@ bool same(const microtonal::Clip& a, const microtonal::Clip& b) {
     }
     return true;
 }
+void testDegreePalettes() {
+    using namespace microtonal;
+    std::atomic<bool> cancelled{false};
+    for (int edo : {7, 8, 19, 31, 72}) {
+        Settings s;
+        s.tuning.divisions = edo;
+        s.population = 24;
+        s.generations = 12;
+        s.seed = 42;
+        std::string error;
+        const auto degrees = "0 " + std::to_string(edo / 3) + " " + std::to_string(edo * 2 / 3);
+        check(setDegreePalette(s, degrees, error) && valid(s) && degreePaletteText(s) == degrees,
+              "valid degree palette was rejected");
+        const auto before = s;
+        for (const auto& invalid : {"1 2", "0 0", "0 -1", "0 99999999999", "0 2x"})
+            check(!setDegreePalette(s, invalid, error) && s.palette == before.palette &&
+                      s.paletteCount == before.paletteCount, "invalid palette partially changed settings");
+        Stats stats;
+        std::vector<Clip> alternatives;
+        const auto melody = generate(s, nullptr, cancelled, [&](const Stats& value) { stats = value; }, &alternatives);
+        check(same(melody, generate(s, nullptr, cancelled)) && same(melody, alternatives.front()),
+              "degree palette broke determinism or the best bank slot");
+        check(std::abs(evaluate(melody, s).total - stats.best.total) < 1e-9, "palette winner was changed after scoring");
+        for (const auto& clip : alternatives)
+            for (int i = 0; i < clip.count; ++i)
+                check(std::find(s.palette.begin(), s.palette.begin() + s.paletteCount,
+                                clip.notes[size_t(i)].degree % edo) != s.palette.begin() + s.paletteCount,
+                      "microtonal melody left the selected degree palette");
+        const auto chords = generateChords(s, {}, cancelled);
+        check(valid(chords) && chords.count > 0, "palette chord generation failed");
+        for (int i = 0; i < chords.count; ++i)
+            check(std::find(s.palette.begin(), s.palette.begin() + s.paletteCount,
+                            chords.notes[size_t(i)].degree % edo) != s.palette.begin() + s.paletteCount,
+                  "microtonal chords left the selected degree palette");
+        auto parent = melody;
+        parent.notes[0].degree = 1;
+        parent.notes[0].locked = true;
+        const auto evolved = generate(s, &parent, cancelled);
+        check(evolved.notes[0].degree == 1 && evolved.notes[0].locked &&
+                  evolved.notes[0].start == parent.notes[0].start && evolved.notes[0].duration == parent.notes[0].duration,
+              "degree palette overwrote a locked source pitch");
+    }
+    Settings ratios;
+    ratios.population = 16;
+    ratios.generations = 8;
+    std::string error;
+    check(parseRatios("1/1 9/8 7/6 5/4 4/3 3/2 7/4", ratios.tuning, error) &&
+              setDegreePalette(ratios, "0 2 5", error), "rational palette setup");
+    const auto rational = generate(ratios, nullptr, cancelled);
+    check(valid(rational) && rational.count > 0, "rational degree palette failed");
+    for (int i = 0; i < rational.count; ++i)
+        check(rational.notes[size_t(i)].degree % 7 == 0 || rational.notes[size_t(i)].degree % 7 == 2 ||
+                  rational.notes[size_t(i)].degree % 7 == 5, "rational palette rounded to a different degree");
+    auto transposed = rational;
+    for (int i = 0; i < transposed.count; ++i) transposed.notes[size_t(i)].degree += 7;
+    check(std::abs(musicalSimilarity(rational, transposed) - 1) < 1e-9,
+          "microtonal diversity treats a whole-octave transposition as a new contour");
+    check(setDegreePalette(ratios, "", error) && ratios.paletteCount == 0, "clearing the degree palette failed");
+}
+
+void testPitchGrammars() {
+    using namespace microtonal;
+    Settings s;
+    s.population = 16;
+    s.generations = 5;
+    s.beats = 4;
+    s.tuning.divisions = 19;
+    std::string error;
+    check(setGeneratedPalette(s, 7, error) && degreePaletteText(s) == "0 3 6 8 11 14 17",
+          "19-EDO generated fifth chain");
+    s.tuning.divisions = 12;
+    check(setGeneratedPalette(s, 5, error) && degreePaletteText(s) == "0 2 4 7 9",
+          "five-degree generator orientation");
+    s.tuning.divisions = 10; // nearest fifth spans six steps; the cycle closes after five.
+    const auto oldPalette = s.palette;
+    check(!setGeneratedPalette(s, 7, error) && !error.empty() && s.palette == oldPalette &&
+              s.paletteCount == 5, "a short generator cycle overwrote the palette");
+    s.tuning.divisions = 19;
+    setGeneratedPalette(s, 7, error);
+    auto phrase = [&](std::initializer_list<int> degrees, bool chord) {
+        Clip c;
+        c.tuning = s.tuning;
+        c.polyphonic = chord;
+        for (int d : degrees) {
+            c.notes[size_t(c.count)] = {chord ? 0.0 : double(c.count), 1., d, 90};
+            ++c.count;
+        }
+        return c;
+    };
+    s.grammar = PitchGrammar::scaleSteps;
+    check(evaluate(phrase({0, 3, 6, 3}, false), s).harmonicity >
+              evaluate(phrase({0, 8, 17, 8}, false), s).harmonicity,
+          "scale-step movement counted raw EDO degrees");
+    check(evaluateChords(phrase({6, 11, 19}, true), s, {}).harmonicity >
+              evaluateChords(phrase({0, 3, 6}, true), s, {}).harmonicity,
+          "scale chord stack lost its identity in first inversion");
+    auto localChord = phrase({1, 7, 12}, true);
+    for (int i = 0; i < localChord.count; ++i)
+        localChord.notes[size_t(i)].duration = 4.;
+    auto localMelody = phrase({1, 7, 12, 1}, false);
+    s.grammar = PitchGrammar::ratioAffinity;
+    const double pairAffinity = evaluate(localMelody, s, &localChord).harmonicity -
+                                evaluate(localMelody, s).harmonicity;
+    s.grammar = PitchGrammar::harmonicSeries;
+    check(evaluate(localMelody, s, &localChord).harmonicity >
+              evaluate(localMelody, s).harmonicity + pairAffinity + 0.25,
+          "harmonic melody ignored the local root of a transposed sounding chord");
+
+    check(parseRatios("1/1 9/8 7/6 5/4 11/8 3/2 5/3 7/4", s.tuning, error) &&
+              setDegreePalette(s, "", error), "rational grammar setup");
+    s.grammar = PitchGrammar::harmonicSeries;
+    const auto overtone = phrase({0, 3, 5, 7}, true);
+    const auto altered = phrase({0, 2, 5, 7}, true);
+    check(evaluateChords(overtone, s, {}).harmonicity >
+              evaluateChords(altered, s, {}).harmonicity + 0.12,
+          "harmonic grammar missed the exact 4:5:6:7 tetrad");
+    check(evaluate(phrase({0, 3, 5, 7}, false), s).harmonicity >
+              evaluate(phrase({0, 2, 5, 6}, false), s).harmonicity + 0.15,
+          "harmonic grammar ignored the sounding melody ratios");
+    const auto voiced = revoiceChords(phrase({0, 4}, true), s, {});
+    check(voiced.count == 2 && voiced.notes[0].degree == 8 && voiced.notes[1].degree == 12,
+          "rational revoicing measured register distance in ordinal degrees");
+    check(!setGeneratedPalette(s, 5, error) && s.paletteCount == 0,
+          "EDO fifth chain silently changed a just-intonation scale");
+    std::atomic<bool> cancelled{false};
+    for (auto grammar : {PitchGrammar::scaleSteps, PitchGrammar::harmonicSeries}) {
+        s.grammar = grammar;
+        Stats stats;
+        const auto chords = generateChords(s, {}, cancelled, [&](const Stats& v) { stats = v; });
+        check(chords.count > 0 && valid(chords) && same(chords, generateChords(s, {}, cancelled)) &&
+                  std::abs(evaluateChords(chords, s, {}).total - stats.best.total) < 1e-9,
+              "grammar chord search returned an unscored or nonrepeatable winner");
+        const auto melody = generate(s, nullptr, cancelled, [&](const Stats& v) { stats = v; }, nullptr, &chords);
+        check(melody.count > 0 && valid(melody) && same(melody, generate(s, nullptr, cancelled, {}, nullptr, &chords)) &&
+                  std::abs(evaluate(melody, s, &chords).total - stats.best.total) < 1e-9,
+              "grammar chord-conditioned melody lost its evaluated winner");
+    }
+}
+
+void testCombinedLimits() {
+    using namespace microtonal;
+    Clip melody, chords;
+    melody.length = 0.5;
+    chords.length = 1.25;
+    chords.polyphonic = true;
+    std::string error;
+    auto rejected = [&](const char* reason) {
+        const auto pair = combine(melody, chords, &error);
+        check(pair.count == 0 && error.find(reason) != error.npos, "missing or incorrect pair diagnostic");
+    };
+    rejected("melody");
+    melody.count = 1;
+    melody.notes[0] = {0, .5, 2, 70};
+    rejected("Generate chords");
+    chords.count = 1;
+    chords.notes[0] = {0, .5, 3, 60};
+    chords.baseHz *= 2;
+    rejected("tunings");
+    chords.baseHz = melody.baseHz;
+    const auto pair = combine(melody, chords, &error);
+    check(error.empty() && valid(pair) && pair.length == 1.25 && pair.count == 4 &&
+              pair.notes[2].start == .5 && pair.notes[3].start == 1 && pair.notes[3].duration == .25,
+          "a partial final loop lost or stretched the shorter layer");
+    chords.length = 128;
+    melody.length = melody.notes[0].duration = .125;
+    rejected("512");
+    melody.length = chords.length = 1;
+    for (int i = 0; i < 15; ++i)
+        chords.notes[size_t(i)] = {0, .25, i, 85};
+    chords.count = 14;
+    check(combine(melody, chords).count == 15, "15 simultaneous MPE voices should fit");
+    ++chords.count;
+    rejected("15 simultaneous");
+    melody.notes[0].start = .25;
+    check(combine(melody, chords).count == 16, "note-off and new note on a shared boundary should fit");
+}
 void testSharedRhythmAndHarmony() {
     using namespace microtonal;
     std::atomic<bool> cancelled{false};
@@ -163,6 +339,18 @@ void testSharedRhythmAndHarmony() {
     }
     check(same(timing, unchanged) && performedEvent(timing, 1, s).start != timing.notes[1].start,
           "micro performance rewrote storage or ignored swing/humanize");
+    timing.length = 0.375;
+    timing.count = 3;
+    timing.notes[0] = {0, 0.25, 0, 90};
+    timing.notes[1] = {0.25, 0.10, 1, 90};
+    timing.notes[2] = {0.35, 0.025, 2, 90};
+    s.humanize = 0;
+    s.gate = 1;
+    auto swung = timing;
+    for (int i = 0; i < swung.count; ++i)
+        swung.notes[size_t(i)] = performedEvent(timing, i, s);
+    check(valid(swung) && swung.notes[1].start == 0.3125 && swung.notes[2].start > swung.notes[1].start,
+          "swing collapsed the final notes of a partial grid pair");
 }
 } // namespace
 int main() {
@@ -254,6 +442,9 @@ int main() {
             check(harmony || final.rhythmEvaluations == 4816, "large micro rhythm planner capped its budget");
         }
         testSharedRhythmAndHarmony();
+        testCombinedLimits();
+        testDegreePalettes();
+        testPitchGrammars();
         std::cout << "Microtonal engine: EDO / rational pitches, exact Hz, independent fitness, real GA, "
                      "determinism and cancellation passed.\n";
     } catch (const std::exception& e) {

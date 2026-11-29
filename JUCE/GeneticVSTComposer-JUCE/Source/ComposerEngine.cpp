@@ -1124,6 +1124,9 @@ Repetition repetitionAt(const Clip& clip, double lag, double begin = -1) {
     return result;
 }
 } // namespace
+int harmonicPitchTarget(int pitch, double beat, const Settings& settings) {
+    return harmonicPitch(pitch, beat, settings);
+}
 std::array<int, 4> chordPitchClasses(const ChordEvent& chord) {
     std::array<int, 4> result;
     const auto& intervals = chordIntervals[std::clamp(chord.quality, 0, 16)];
@@ -1256,6 +1259,7 @@ Settings normaliseSearchSettings(Settings s) {
     s.mutation = unitAmount(s.mutation);
     s.crossover = unitAmount(s.crossover);
     s.dynamics = unitAmount(s.dynamics);
+    s.motion = std::isfinite(s.motion) && s.motion >= 0 ? unitAmount(s.motion) : -1.0f;
     s.valence = unitAmount(s.valence);
     s.arousal = unitAmount(s.arousal);
     s.weirdness = unitAmount(s.weirdness);
@@ -1305,6 +1309,7 @@ struct Evolution {
     double offbeatTarget() const {
         return std::clamp(double(s.syncopation + (s.weirdness - 0.1f) * 0.55f), 0.0, 1.0);
     }
+    double melodicMotion() const { return s.motion < 0 ? s.dynamics : s.motion; }
     // Pitch and cents are independent genes; changing the key keeps the offset
     // until the deterministic passing-note constraints below have been checked.
     void setPitch(Note& n, int pitch, bool reroll) {
@@ -1518,8 +1523,8 @@ struct Evolution {
         // Mostly adjacent movement, with occasional wider gestures for diversity.
         int step = integer(-2, 2);
         if (random() < s.diversity * 0.16f + s.weirdness * 0.24f)
-            step = integer(-int(4 + s.dynamics * 5 + s.weirdness * 5),
-                           int(4 + s.dynamics * 5 + s.weirdness * 5));
+            step = integer(-int(4 + melodicMotion() * 5 + s.weirdness * 5),
+                           int(4 + melodicMotion() * 5 + s.weirdness * 5));
         if (random() < std::abs(s.valence - 0.5f) * 0.5f)
             step = s.valence >= 0.5f ? std::abs(step) : -std::abs(step);
         int p = std::clamp(previous + step, s.low, s.high);
@@ -1873,6 +1878,8 @@ struct Evolution {
         if (s.mode != 1) {
             add("Interval size", -musical.intervalPenalty * (1.8 - s.diversity * 0.4 - s.weirdness * 0.6));
             add("Small steps", musical.smallStepRatio * 0.65);
+            if (s.motion >= 0)
+                add("Melodic motion", -std::abs(musical.meanIntervalCents - (60 + 440 * s.motion)) / 300.0);
             const double variety =
                 std::min(1.0, std::count(unique.begin(), unique.end(), true) / double(std::min(c.count, 8)));
             add("Pitch variety", -1.5 * std::abs(variety - (0.35 + s.diversity * 0.6)));
@@ -1885,7 +1892,7 @@ struct Evolution {
             if ((s.harmony.count || s.progression) && strong)
                 add("Stable beats", 0.75 * stable / strong);
             const double registerSpan = std::max(1, s.high - s.low);
-            const double spanTarget = std::min(registerSpan, 4.0 + s.dynamics * 6.0 + s.arousal * 8.0);
+            const double spanTarget = std::min(registerSpan, 4.0 + melodicMotion() * 6.0 + s.arousal * 8.0);
             add("Range", -std::abs(musical.pitchSpan - spanTarget) / 12.0 * 0.8);
             const double rolePosition = !s.creative                                ? 0.5
                                         : s.creative->role == InstrumentRole::Bass ? 0.22

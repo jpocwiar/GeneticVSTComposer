@@ -211,7 +211,12 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
         meter.addItem(juce::String(m.numerator) + "/" + juce::String(m.denominator), meter.getNumItems() + 1);
     meter.setTooltip("Choose a meter or type your own, e.g. 11/8. Numerator 1-32; denominator 1, 2, 4, 8, 16 "
                      "or 32. Applies to new generations.");
-    meter.onChange = [this] { report(processor.setTimeSignature(meter.getText())); };
+    meter.onChange = [this] {
+        const auto result = processor.setTimeSignature(meter.getText());
+        if (result.wasOk())
+            hostMeter.setToggleState(false, juce::sendNotificationSync);
+        report(result);
+    };
     addAndMakeVisible(grouping);
     grouping.setComponentID("metric-grouping");
     grouping.setTooltip("Metric groups inside one bar, such as 2+2+3. The meter default stays in use until you "
@@ -254,7 +259,6 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     composeTab.setTooltip("Develop a motif, compare ideas and build independent sections with MIDI context.");
     microtonalTab.getProperties().set("segment", true);
     microtonalTab.onClick = [this] { showMicrotonalComposer(); };
-    microtonalTab.setTooltip("Independent EDO and ratio-based generation, with its own pitches and fitness.");
     melodyTab.getProperties().set("segment", true);
     chordsTab.getProperties().set("segment", true);
     melodyTab.onClick = [this] { showMelodyComposer(); };
@@ -307,25 +311,38 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     addAndMakeVisible(searchInfo);
     searchInfo.setFont(font(10.5f));
     searchInfo.setColour(juce::Label::textColourId, muted);
-    const char* ids[]{"diversity", "dynamics", "tension",  "valence", "arousal",
-                      "weirdness", "space",    "mutation", "density"};
+    const char* ids[]{"density", "space", "syncopation", "melodicMotion", "tension", "mutation",
+                      "diversity", "dynamics", "valence", "arousal", "weirdness"};
     const char* tips[]{
-        "Diversity: variety of pitches and intervals while keeping the phrase recognisable.",
-        "Dynamics: melodic motion and changes of register. This shapes the notes, not output volume.",
-        "Jazziness: chromatic tension and less predictable harmonic colours. Turn Fit to scale off to hear "
-        "the original pitches.",
-        "Valence: preference for brighter consonance and upward melodic direction; a musical bias, not a "
-        "mood measurement.",
-        "Arousal: rhythmic energy, faster movement and a wider, higher register.",
-        "Weirdness: unexpected rhythmic placement and larger melodic jumps.",
-        "Pause Amount: room for silence between notes. Higher settings favour more space.",
-        "Evolution: how far Evolve moves from the selected phrase. Locked notes always stay intact.",
-        "Density: how many notes the search aims for. Turn up for busier riffs; Pause Amount independently "
-        "controls silence."};
+        "Next search: fewer or more note onsets. Energy and rests also affect the final note count.",
+        "Next search: the target amount of silence between notes.",
+        "Next search: prefer weaker metric positions. Grouping determines the beat accents.",
+        "Next search: prefer smaller steps or larger pitch intervals, inside the chosen register.",
+        "Next search: allow more non-chord and chromatic notes. Fit to scale can remove chromatic colours.",
+        "Evolve only: distance from the selected parent. Locked notes always stay intact.",
+        "Next search: variety of pitches and intervals while keeping the phrase recognisable.",
+        "Next search: variety of note lengths. Melodic movement has its own control.",
+        "Next search: a combined bias towards consonance, upward motion and a higher register.",
+        "Next search: an energy macro combining more notes, a wider range and a higher register.",
+        "Next search: a surprise macro combining weaker rhythmic positions and wider jumps."};
     for (int i = 0; i < int(knobs.size()); ++i) {
         attach(knobs[i], ids[i], true);
+        knobs[i].setComponentID(juce::String("character-") + ids[i]);
         knobs[i].setTooltip(tips[i]);
     }
+    addAndMakeVisible(characterControls);
+    characterControls.setComponentID("character-controls");
+    characterControls.onClick = [this] {
+        advancedCharacter = !advancedCharacter;
+        updateCharacterControls();
+        resized();
+        repaint();
+    };
+    addAndMakeVisible(characterHint);
+    characterHint.setComponentID("character-hint");
+    characterHint.setFont(font(10.5f));
+    characterHint.setMinimumHorizontalScale(1.0f);
+    characterHint.setColour(juce::Label::textColourId, muted);
     attach(low, "low");
     attach(high, "high");
     attach(swing, "swing");
@@ -526,6 +543,18 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     movement.onClick = [regionAction] { regionAction(composer::RegionAction::MoreMovement); };
     answer.onClick = [regionAction] { regionAction(composer::RegionAction::Answer); };
     resolve.onClick = [regionAction] { regionAction(composer::RegionAction::Resolve); };
+    addAndMakeVisible(phraseAdjustment);
+    phraseAdjustment.setComponentID("phrase-adjustment");
+    phraseAdjustment.addItemList({"Denser", "Sparser", "More syncopation", "Less syncopation",
+                                   "More pitch movement", "Less pitch movement"}, 1);
+    phraseAdjustment.setSelectedId(1);
+    addAndMakeVisible(previewAdjustment);
+    previewAdjustment.setComponentID("preview-adjustment");
+    previewAdjustment.onClick = [this] {
+        report(processor.previewAdjustment(roll.regionStart(), roll.regionEnd(),
+                    static_cast<composer::PhraseAdjustment>(phraseAdjustment.getSelectedId() - 1)));
+    };
+    previewAdjustment.setTooltip("Preview a directional edit of the whole phrase or selected range. Keep or discard after listening.");
     simplify.setTooltip("Thin unlocked notes whose onsets lie in the selected time range.");
     movement.setTooltip("Increase melodic movement inside the selected range.");
     answer.setTooltip("Create an answering variation inside the selected range.");
@@ -651,6 +680,9 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     bendRange.setTooltip(
         juce::String::fromUTF8("Set the receiving synth's pitch-bend range to this value. MPE uses ±48."));
     addAndMakeVisible(microInfo);
+    addAndMakeVisible(openFullTuning);
+    openFullTuning.setComponentID("open-full-tuning");
+    openFullTuning.onClick = [this] { showMicrotonalComposer(); };
     microInfo.setFont(font(11));
     microInfo.setColour(juce::Label::textColourId, muted);
     for (int i = 0; i < 12; ++i) {
@@ -676,16 +708,15 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     activity.setComponentID("midi-activity");
     addAndMakeVisible(interfaceSizeButton);
     interfaceSizeButton.setComponentID("interface-size");
-    interfaceSizeButton.setTooltip("Interface size. Fit screen uses the current display; the minimum window is 870 x 630.");
     interfaceSizeButton.onClick = [this] { showInterfaceSizeMenu(); };
     addAndMakeVisible(motion);
     motion.setToggleState(true, juce::dontSendNotification);
     motion.setTooltip(
         "Animate playback highlights, hover transitions and MIDI activity. Turn off for reduced motion.");
     for (int i = 0; i < int(knobs.size()); ++i) {
-        knobs[i].getProperties().set("accentColour", int((i == 7   ? violet
-                                                          : i == 2 ? gold
-                                                          : i == 5 ? teal
+        knobs[i].getProperties().set("accentColour", int((i == 5   ? violet
+                                                          : i == 4 ? gold
+                                                          : i == 2 ? teal
                                                                    : accent)
                                                              .getARGB()));
         knobs[i].getProperties().set("displayValue", knobs[i].valueToProportionOfLength(knobs[i].getValue()));
@@ -760,6 +791,8 @@ void Editor::applyInterfaceLanguage() {
     text(follow, "Follow DAW");
     text(monitor, "Internal sound");
     text(microEnabled, "Microtones");
+    text(openFullTuning, "Compose in EDO or ratios");
+    microtonalTab.setTooltip(tr("Compose melody and chords using scale degrees or exact frequency ratios."));
     text(quantiseSwitch, "Switch at loop");
     text(editNotes, "Edit notes");
     text(motion, "Motion");
@@ -769,6 +802,14 @@ void Editor::applyInterfaceLanguage() {
     text(movement, "More movement");
     text(answer, "Answer");
     text(resolve, "Resolve");
+    text(previewAdjustment, "Preview change");
+    const char* adjustmentNames[]{"Denser", "Sparser", "More syncopation", "Less syncopation",
+                                   "More pitch movement", "Less pitch movement"};
+    const int adjustmentChoice = std::max(1, phraseAdjustment.getSelectedId());
+    for (int i = 0; i < 6; ++i)
+        phraseAdjustment.changeItemText(i + 1, tr(adjustmentNames[i]));
+    phraseAdjustment.setSelectedId(adjustmentChoice, juce::dontSendNotification);
+    updateCharacterControls();
     text(applyHarmony, "Apply chords");
     text(clearHarmony, "Clear");
     text(importHarmony, "Import harmony MIDI");
@@ -798,25 +839,26 @@ void Editor::applyInterfaceLanguage() {
     for (int i = 0; i < 7; ++i)
         workflowTabs[i].setButtonText(tr(tabs[i]));
     interfaceLanguageButton.setButtonText(processor.interfaceLanguageIndex() == 1 ? "PL" : "EN");
+    interfaceSizeButton.setTooltip(tr("Interface size. Choose a zoom level or fit the editor to this screen."));
     preset.setButtonText(processor.bankPresetName().isNotEmpty() ? processor.bankPresetName() : tr("Bank presets..."));
     searchDetails.setButtonText(tr("Search settings..."));
     explainScore.setButtonText(tr(explainingScore ? "Show statistics" : "Explain score"));
     shownLanguage = processor.interfaceLanguageIndex();
+    shownRevision = ~uint64_t{0};
     shownSearchSerial = ~uint64_t{0};
     shownStatusSerial = 0;
     roll.setInterfaceLanguage(shownLanguage);
 }
 float Editor::layoutZoom() const noexcept {
-    const float requested = preferredZoom > 0 ? preferredZoom : 1.0f;
+    const float requested = preferredZoom > 0 ? preferredZoom : 1.75f;
     return std::max(0.1f, std::min(requested, std::min(getWidth() / 1180.0f, getHeight() / 900.0f)));
 }
 void Editor::setInterfaceZoom(float choice) {
     preferredZoom = choice <= 0 ? 0.0f : juce::jlimit(0.7f, 1.75f, choice);
     const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect(getScreenBounds());
-    const auto area = display ? display->userArea : juce::Rectangle<int>(0, 0, 1280, 800);
-    const float fit = std::min((area.getWidth() - 24) / 1180.0f, (area.getHeight() - 48) / 900.0f);
-    const float scale = std::max(0.7f, std::min(preferredZoom > 0 ? preferredZoom : 1.0f, fit));
-    setSize(juce::roundToInt(1180 * scale), juce::roundToInt(900 * scale));
+    const auto area = display ? display->userBounds.toNearestInt() : juce::Rectangle<int>(0, 0, 1280, 800);
+    const auto size = fittedEditorSize(area, preferredZoom > 0 ? preferredZoom : 1.75f);
+    setSize(size.x, size.y);
     if (preferences)
         preferences->setValue("interfaceZoom", double(preferredZoom));
     resized();
@@ -919,12 +961,16 @@ void Editor::paint(juce::Graphics& g) {
     label(g, shownHarmony.isNotEmpty() ? "Using sequence from Chords" : "Harmony preset / or open Chords",
           {36, 340, 230, 16});
     label(g, "CHARACTER", {36, 408, 230, 16}, true);
-    const juce::String names[]{"Diversity", "Melody motion", "Jazziness", "Valence", "Arousal",
-                               "Weirdness", "Pause Amount", "Evolution", "Density"};
+    const juce::String names[]{"Density", "Rests", "Syncopation", "Pitch movement", "Tension", "Change amount",
+                               "Pitch variety", "Rhythmic variety", "Brightness bias", "Energy macro", "Surprise macro"};
     for (int i = 0; i < int(knobs.size()); ++i) {
+        if (!knobs[size_t(i)].isVisible())
+            continue;
+        const int position = i < 6 ? i : i - 6;
         g.setFont(font(10));
         g.setColour(muted);
-        g.drawText(tr(names[i]), 36 + (i % 3) * 79, 486 + (i / 3) * 76, 72, 16, juce::Justification::centred);
+        g.drawFittedText(tr(names[i]), 36 + (position % 3) * 79, 486 + (position / 3) * 76, 72, 16,
+                         juce::Justification::centred, 1);
     }
     label(g, "Low note", {36, 658, 104, 16});
     label(g, "High note", {158, 658, 108, 16});
@@ -996,7 +1042,9 @@ void Editor::resized() {
     load.setBounds(w - 224, 25, 82, 30);
     save.setBounds(w - 136, 25, 82, 30);
     help.setBounds(w - 44, 25, 24, 30);
-    interfaceLanguageButton.setBounds(210, 28, 42, 28);
+    interfaceLanguageButton.setBounds(164, 25, 36, 30);
+    interfaceSizeButton.setBounds(205, 25, 64, 30);
+    interfaceSizeButton.setButtonText("UI " + juce::String(juce::roundToInt(zoom * 100)) + "%");
     root.setBounds(36, 151, 62, 30);
     scale.setBounds(108, 151, 168, 30);
     bars.setBounds(36, 208, 74, 30);
@@ -1008,16 +1056,18 @@ void Editor::resized() {
     phraseType.setBounds(36, 304, 100, 30);
     mode.setBounds(146, 304, 120, 30);
     harmony.setBounds(36, 358, 230, 30);
-    for (int i = 0; i < int(knobs.size()); ++i)
-        knobs[i].setBounds(36 + (i % 3) * 79, 426 + (i / 3) * 76, 72, 60);
+    for (int i = 0; i < int(knobs.size()); ++i) {
+        const int position = i < 6 ? i : i - 6;
+        knobs[i].setBounds(36 + (position % 3) * 79, 426 + (position / 3) * 76, 72, 60);
+    }
+    characterControls.setBounds(36, 590, 230, 26);
+    characterHint.setBounds(32, 620, 238, 36);
     low.setBounds(32, 679, 116, 24);
     high.setBounds(154, 679, 116, 24);
     quality.setBounds(94, 711, 172, 28);
     generate.setBounds(36, 748, 230, 28);
     evolve.setBounds(36, 782, 230, 28);
-    interfaceSizeButton.setBounds(36, 812, 76, 24);
-    interfaceSizeButton.setButtonText("UI " + juce::String(juce::roundToInt(zoom * 100)) + "%");
-    searchDetails.setBounds(118, 812, 148, 24);
+    searchDetails.setBounds(36, 812, 230, 24);
     lockRhythm.setBounds(x + 106, 498, 118, 26);
     editNotes.setBounds(x + 418, 456, 100, 30);
     phraseTitle.setBounds(x, 96, 320, 32);
@@ -1054,7 +1104,9 @@ void Editor::resized() {
     for (int i = 0; i < 7; ++i)
         workflowTabs[i].setBounds(x + i * (tabWidth + 6), 538, tabWidth, 28);
     workflowInfo.setBounds(x + 12, 573, mw - 24, 24);
-    regionInfo.setBounds(x + 12, 602, mw - 176, 28);
+    regionInfo.setBounds(x + 12, 602, 168, 28);
+    phraseAdjustment.setBounds(x + 188, 602, 196, 28);
+    previewAdjustment.setBounds(x + 392, 602, 142, 28);
     exportRange.setBounds(w - 164, 602, 132, 28);
     const int regionWidth = (mw - 48) / 4;
     std::array<juce::TextButton*, 4> actions{&simplify, &movement, &answer, &resolve};
@@ -1082,7 +1134,8 @@ void Editor::resized() {
     tuning.setBounds(x + 88, 602, 312, 28);
     microOutput.setBounds(x + 410, 602, 202, 28);
     bendRange.setBounds(x + 666, 603, mw - 678, 26);
-    microInfo.setBounds(x + 12, 636, mw - 24, 31);
+    microInfo.setBounds(x + 12, 636, mw - 238, 31);
+    openFullTuning.setBounds(x + mw - 214, 638, 202, 26);
     customSearch.setBounds(x + 12, 602, 136, 28);
     searchPopulation.setBounds(x + 234, 603, 136, 26);
     searchGenerations.setBounds(x + 462, 603, 140, 26);
@@ -1150,6 +1203,8 @@ void Editor::showGuide() {
     guide->setLanguage(processor.interfaceLanguageIndex());
     if (compositionPage)
         guide->showChapter(12);
+    else if (microPage)
+        guide->showChapter(9);
     guide->setVisible(true);
     guide->toFront(true);
     resized();
@@ -1218,7 +1273,7 @@ void Editor::updateMainPage() {
                             child == &load || child == &save || child == &help || child == &auditionSound ||
                             child == &monitor || child == &follow || child == &tempo || child == &volume ||
                             child == &panic || child == &motion || child == &interfaceLanguageButton ||
-                            child == &status || child == &auditionReverb;
+                            child == &interfaceSizeButton || child == &status || child == &auditionReverb;
         if (child == chordPanel.get() || child == microPanel.get() || child == compositionPanel.get() || child == guide.get() ||
             dynamic_cast<juce::ResizableCornerComponent*>(child) != nullptr ||
             dynamic_cast<juce::ResizableBorderComponent*>(child) != nullptr)
@@ -1226,7 +1281,7 @@ void Editor::updateMainPage() {
         const bool sharedWithMicro = child == &melodyTab || child == &chordsTab || child == &microtonalTab || child == &composeTab ||
                                      child == &activity || child == &preset || child == &load || child == &save ||
                                      child == &help || child == &panic || child == &motion ||
-                                     child == &interfaceLanguageButton || child == &status;
+                                     child == &interfaceLanguageButton || child == &interfaceSizeButton || child == &status;
         child->setVisible(microPage ? sharedWithMicro : (global || (!chordPage && !microPage && !compositionPage)));
     }
     if (chordPanel)
@@ -1255,7 +1310,8 @@ void Editor::updateWorkflow() {
         workflowTabs[i].setColour(juce::TextButton::buttonColourId, i == workflowPage ? teal : surface);
         workflowTabs[i].setColour(juce::TextButton::textColourOffId, i == workflowPage ? background : muted);
     }
-    for (auto* component : std::initializer_list<juce::Component*>{&regionInfo, &simplify, &movement, &answer, &resolve})
+    for (auto* component : std::initializer_list<juce::Component*>{&regionInfo, &simplify, &movement, &answer, &resolve,
+                                                                  &phraseAdjustment, &previewAdjustment})
         component->setVisible((!chordPage && !microPage && !compositionPage) && workflowPage == 0);
     for (auto* component : std::initializer_list<juce::Component*>{&chordText, &applyHarmony, &clearHarmony,
                                                                    &importHarmony, &chordComposer, &adaptMelody})
@@ -1270,7 +1326,7 @@ void Editor::updateWorkflow() {
         component->setVisible((!chordPage && !microPage && !compositionPage) && workflowPage == 4);
     microEnabled.setVisible((!chordPage && !microPage && !compositionPage));
     for (auto* component : std::initializer_list<juce::Component*>{&tuning, &microOutput,
-                                                                   &bendRange, &microInfo})
+                                                                   &bendRange, &microInfo, &openFullTuning})
         component->setVisible((!chordPage && !microPage && !compositionPage) && workflowPage == 5);
     for (auto* component : std::initializer_list<juce::Component*>{
              &customSearch, &searchPopulation, &searchGenerations, &crossover, &searchInfo, &explainScore})
@@ -1288,6 +1344,21 @@ void Editor::updateWorkflow() {
     workflowInfo.setText(workflowPage == 5 ? microDescription() : tr(descriptions[workflowPage]),
                          juce::dontSendNotification);
     updateSelectionControls();
+}
+void Editor::updateCharacterControls() {
+    const bool visible = !chordPage && !microPage && !compositionPage;
+    for (int i = 0; i < int(knobs.size()); ++i)
+        knobs[size_t(i)].setVisible(visible && (i == 5 || (advancedCharacter ? i >= 6 : i < 5)));
+    const int modeIndex = int(processor.parameters.getRawParameterValue("mode")->load());
+    for (int i : {3, 4, 6, 8})
+        knobs[size_t(i)].setEnabled(modeIndex != 1);
+    for (int i : {0, 1, 2, 7})
+        knobs[size_t(i)].setEnabled(modeIndex != 2);
+    characterControls.setButtonText(tr(advancedCharacter ? "Main controls" : "More controls"));
+    characterHint.setText(tr(advancedCharacter
+                                ? "Macros combine several features.\nChange amount: Evolve only."
+                                : "Character: next generation.\nSwing / Gate: live."),
+                          juce::dontSendNotification);
 }
 void Editor::updateSelectionControls() {
     const bool scoped = roll.hasTimeSelection();
@@ -1311,6 +1382,8 @@ juce::String Editor::microDescription() const {
                       : "Microtones OFF: plain 12-tone playback. Enable Microtones in Composition.");
 }
 void Editor::refresh() {
+    if (shownLanguage != processor.interfaceLanguageIndex())
+        applyInterfaceLanguage();
     const auto presetName = processor.bankPresetName();
     const auto presetText = presetName.isNotEmpty() ? presetName : tr("Bank presets...");
     if (preset.getButtonText() != presetText)
@@ -1444,9 +1517,12 @@ void Editor::refresh() {
         }
         roll.setReference(processor.comparisonClip(), processor.hasComparison());
         roll.setHarmony(processor.harmonySnapshot());
-        phraseTitle.setText(draft ? (processor.draftDescription().startsWith("Arrangement")
+        const auto draftDescription = processor.draftDescription();
+        phraseTitle.setText(draft ? (draftDescription.startsWith("Arrangement")
                                          ? tr("PREVIEW / Arrangement")
-                                         : tr("PREVIEW / Combined phrase"))
+                                         : draftDescription.startsWith("Combined phrase:")
+                                             ? tr("PREVIEW / Combined phrase")
+                                             : tr("PREVIEW / ") + tr(draftDescription.upToFirstOccurrenceOf(" / ", false, false)))
                                   : tr("Variation ") + juce::String(slot + 1).paddedLeft('0', 2),
                             juce::dontSendNotification);
         phraseTitle.setTooltip(draft ? tr(processor.draftDescription()) : juce::String());
@@ -1496,6 +1572,8 @@ void Editor::refresh() {
     phraseInfo.setVisible(!draft && (!chordPage && !microPage && !compositionPage));
     for (auto* action : {&simplify, &movement, &answer, &resolve})
         action->setEnabled(!draft && !processor.isGenerating());
+    previewAdjustment.setEnabled(!draft && !processor.isGenerating());
+    updateCharacterControls();
     applyGroove.setEnabled(!draft && processor.hasGrooveReference() && !processor.isGenerating());
     adaptMelody.setEnabled(!processor.isGenerating() && processor.canAdaptMelodyToChords());
     adaptMelody.setButtonText(tr(roll.hasTimeSelection() ? "Adapt range" : "Adapt melody"));
@@ -1703,6 +1781,20 @@ bool Editor::keyPressed(const juce::KeyPress& k) {
         if (focused == this)
             break;
     }
+    if (!chordPage && !compositionPage && !k.getModifiers().isAnyModifierKeyDown()) {
+        // The number row follows the twelve variation cards from left to right.
+        const int slot = juce::String("1234567890-=").indexOfChar(k.getKeyCode());
+        if (slot >= 0) {
+            if (microPage) {
+                if (!microPanel->selectVariation(slot))
+                    return false;
+            } else {
+                processor.selectClip(slot);
+            }
+            refreshDisplay();
+            return true;
+        }
+    }
     if (k.getModifiers().isCommandDown() &&
         (k.getTextCharacter() == 's' || k.getTextCharacter() == 'S' || k.getKeyCode() == 'S')) {
         const auto name = processor.bankPresetName();
@@ -1723,7 +1815,7 @@ bool Editor::keyPressed(const juce::KeyPress& k) {
     }
     if (k.getKeyCode() == juce::KeyPress::spaceKey) {
         if (compositionPage) {
-            if (processor.isCompositionPlaying() || processor.previewRequested()) {
+            if (processor.compositionArmed() || processor.isCompositionPlaying() || processor.previewRequested()) {
                 processor.stopComposition();
                 processor.setPreview(false);
             } else if (compositionPanel && compositionPanel->pageIndex() == 1)
@@ -1732,12 +1824,10 @@ bool Editor::keyPressed(const juce::KeyPress& k) {
                 processor.startAudition();
             return true;
         }
-        if (microPage && (processor.previewRequested() || processor.isPlaying()))
-            processor.stopMicrotonalAudition();
+        if (microPage)
+            microPanel->togglePlayback();
         else if (processor.previewRequested())
             processor.setPreview(false);
-        else if (microPage)
-            microPanel->togglePlayback();
         else if (chordPage)
             processor.startChordAudition();
         else

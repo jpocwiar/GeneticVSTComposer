@@ -1,9 +1,45 @@
 #include "PlaybackHelpers.h"
 #include "PluginProcessor.h"
 #include <cmath>
+#include <tuple>
 
 using Processor = GeneticVSTComposerJUCEAudioProcessor;
 namespace {
+bool sameSearchSettings(const microtonal::Settings& a, const microtonal::Settings& b) {
+    const auto inputs = [](const microtonal::Settings& s) {
+        return std::tie(s.baseHz, s.beats, s.consonance, s.diversity, s.motion, s.density, s.mutation,
+                        s.octaves, s.population, s.generations, s.seed, s.bars, s.numerator, s.denominator,
+                        s.division, s.groups, s.groupCount, s.groupUnit, s.phraseType, s.mode, s.dynamics,
+                        s.syncopation, s.space, s.arousal, s.weirdness, s.crossover, s.lockRhythm,
+                        s.palette, s.paletteCount, s.grammar);
+    };
+    return microtonal::sameTuning(a.tuning, b.tuning) && inputs(a) == inputs(b);
+}
+microtonal::Clip performedPair(const microtonal::Clip& melody, const microtonal::Clip& chords,
+                               const microtonal::Settings& settings, std::string* error = nullptr) {
+    auto rendered = melody;
+    for (int i = 0; i < rendered.count; ++i)
+        rendered.notes[size_t(i)] = microtonal::performedEvent(melody, i, settings);
+    return microtonal::combine(rendered, chords, error);
+}
+microtonal::Score evaluateWorkspaceMelody(const Processor::MicrotonalWorkspace& workspace) {
+    const auto& c = workspace.clip;
+    const auto& h = workspace.chords;
+    const bool compatible = h.count > 0 && c.baseHz == h.baseHz && microtonal::sameTuning(c.tuning, h.tuning);
+    return microtonal::evaluate(c, workspace.settings, compatible ? &h : nullptr);
+}
+bool sameSoundingClip(const microtonal::Clip& a, const microtonal::Clip& b) {
+    if (a.count != b.count || a.length != b.length || a.baseHz != b.baseHz || a.grid != b.grid ||
+        a.seed != b.seed || a.polyphonic != b.polyphonic || !microtonal::sameTuning(a.tuning, b.tuning))
+        return false;
+    for (int i = 0; i < a.count; ++i) {
+        const auto& x = a.notes[size_t(i)];
+        const auto& y = b.notes[size_t(i)];
+        if (x.start != y.start || x.duration != y.duration || x.degree != y.degree || x.velocity != y.velocity)
+            return false;
+    }
+    return true;
+}
 // MIDI is an output encoding only. Pitches remain degrees / double-precision Hz in the document.
 std::pair<int, double> midiPitch(const microtonal::Clip& clip, int degree) {
     const double pitch = 69.0 + 12.0 * std::log2(microtonal::frequency(clip, degree) / 440.0);
@@ -94,25 +130,125 @@ bool readMicroClip(const juce::ValueTree& state, microtonal::Clip& c) {
 } // namespace
 Processor::MicrotonalWorkspace Processor::microtonalSnapshot() const {
     std::lock_guard<std::mutex> lock(documentMutex);
-    return microWorkspace;
+    auto copy = microWorkspace;
+    const int requested = requestedMicroSlot();
+    if (copy.selected != requested) {
+        copy.selected = requested;
+        copy.clip = copy.variations[size_t(requested)];
+        copy.stats.best = evaluateWorkspaceMelody(copy);
+    }
+    return copy;
 }
-void Processor::publishMicrotonalLocked() {
+void Processor::applyMicroPadSelectionLocked() {
+    const int selectedSlot = requestedMicroSlot();
+    if (microWorkspace.selected == selectedSlot)
+        return;
+    microWorkspace.selected = selectedSlot;
+    microWorkspace.clip = microWorkspace.variations[size_t(selectedSlot)];
+    microWorkspace.stats.best = evaluateWorkspaceMelody(microWorkspace);
+    // The callback has already scheduled the choice. Only the editor needs a revision here.
+    microRevision.fetch_add(1);
+}
+microtonal::Stats Processor::microtonalSearchStats(bool chords) const {
+    std::lock_guard<std::mutex> lock(documentMutex);
+    return chords ? microWorkspace.chordStats : microWorkspace.stats;
+}
+juce::Result Processor::copyMelodyToMicrotonal() {
+    std::lock_guard<std::mutex> lock(documentMutex);
+    applyMicroPadSelectionLocked();
+    const auto& source = bank[size_t(selected.load())];
+    if (source.count == 0)
+        return juce::Result::fail("Choose a Melody variation containing notes.");
+    if (microWorkspace.clip.favourite)
+        return juce::Result::fail("Choose an unpinned destination variation.");
+    const auto& destination = microWorkspace.clip;
+    if (std::any_of(destination.notes.begin(), destination.notes.begin() + destination.count,
+                    [](const auto& n) { return n.locked; }))
+        return juce::Result::fail("Choose a destination variation without locked notes.");
+
+    const auto& s = microWorkspace.settings;
+    microtonal::Clip copy;
+    copy.tuning = s.tuning;
+    copy.baseHz = s.baseHz;
+    copy.length = source.length;
+    copy.grid = source.grid;
+    copy.numerator = source.numerator;
+    copy.denominator = source.denominator;
+    copy.groups = source.groups;
+    copy.groupCount = source.groupCount;
+    copy.groupUnit = source.groupUnit;
+    copy.seed = source.seed;
+    // Both axes are in cents relative to the chosen base, including for unequal ratio scales.
+    std::vector<std::pair<double, int>> pitches;
+    for (int d = 0; d <= s.octaves * s.tuning.divisions; ++d) {
+        if (!s.paletteCount || std::binary_search(s.palette.begin(), s.palette.begin() + s.paletteCount,
+                                                  d % s.tuning.divisions))
+            pitches.emplace_back(microtonal::cents(s.tuning, d), d);
+    }
+    const double concertA = 1200.0 * std::log2(440.0 / s.baseHz);
+    for (int i = 0; i < source.count; ++i) {
+        const auto& n = source.notes[size_t(i)];
+        const double target = concertA + (n.pitch - 69) * 100.0 + n.cents;
+        const auto nearest = std::min_element(pitches.begin(), pitches.end(), [target](auto a, auto b) {
+            return std::abs(a.first - target) < std::abs(b.first - target);
+        });
+        copy.notes[size_t(copy.count++)] = {n.start, n.duration, nearest->second, n.velocity, n.locked};
+    }
+    if (!microtonal::valid(copy))
+        return juce::Result::fail("Choose a single-voice melody with non-overlapping notes of at least 0.001 beats.");
+    if (microSearchActive.load())
+        cancelled.store(true);
+    pushMicrotonalHistoryLocked();
+    microWorkspace.clip = copy;
+    microWorkspace.variations[size_t(microWorkspace.selected)] = copy;
+    microWorkspace.stats = {};
+    microWorkspace.stats.best = evaluateWorkspaceMelody(microWorkspace);
+    publishMicrotonalLocked();
+    return juce::Result::ok();
+}
+void Processor::publishMicrotonalLocked(bool searchInputsChanged, bool padClipsChanged) {
+    if (searchInputsChanged)
+        ++microSearchRevision;
+    const auto clip = microtonalPlaybackClipLocked(microPlaybackSource);
+    std::unique_ptr<microtonal::Bank> pads;
+    if (padClipsChanged && microWorkspace.settings.midiPads) {
+        pads = std::make_unique<microtonal::Bank>();
+        if (microPlaybackSource != 2) {
+            *pads = microWorkspace.variations;
+        } else {
+            for (int i = 0; i < microtonal::slotCount; ++i) {
+                const auto& melody = microWorkspace.variations[size_t(i)];
+                if (melody.count)
+                    (*pads)[size_t(i)] = microtonalPlaybackClipLocked(2, &melody);
+            }
+        }
+    }
     juce::SpinLock::ScopedLockType lock(exchangeLock);
+    if (pads) {
+        pendingMicroPads.swap(pads);
+        newMicroPads = true;
+    }
     pendingMicro.settings = microWorkspace.settings;
-    pendingMicro.clip = microtonalPlaybackClipLocked(microPlaybackSource);
+    pendingMicro.clip = clip;
+    pendingMicro.source = microPlaybackSource;
+    pendingMicro.slot = microPlaybackSource == 1 ? -1 : microWorkspace.selected;
     pendingMicroRevision = microRevision.fetch_add(1) + 1;
+    microPadSelection.store((pendingMicroRevision << 4) | uint64_t(microWorkspace.selected));
 }
-microtonal::Clip Processor::microtonalPlaybackClipLocked(int source) const {
+microtonal::Clip Processor::microtonalPlaybackClipLocked(int source, const microtonal::Clip* variation,
+                                                         std::string* error) const {
     if (source == 1)
         return microWorkspace.chords;
-    if (source == 2) {
-        auto melody = microWorkspace.clip;
-        for (int i = 0; i < melody.count; ++i)
-            melody.notes[size_t(i)] =
-                microtonal::performedEvent(microWorkspace.clip, i, microWorkspace.settings);
-        return microtonal::combine(melody, microWorkspace.chords);
-    }
-    return microWorkspace.clip;
+    const auto& melody = variation ? *variation : microWorkspace.clip;
+    if (source == 2)
+        return performedPair(melody, microWorkspace.chords, microWorkspace.settings, error);
+    return melody;
+}
+juce::Result Processor::microtonalPairAvailability() const {
+    std::lock_guard<std::mutex> lock(documentMutex);
+    std::string error;
+    microtonalPlaybackClipLocked(2, &microWorkspace.variations[size_t(requestedMicroSlot())], &error);
+    return error.empty() ? juce::Result::ok() : juce::Result::fail(juce::String(error));
 }
 void Processor::pushMicrotonalHistoryLocked() {
     microUndo.push_back(microWorkspace);
@@ -133,6 +269,7 @@ void Processor::undoMicrotonal() {
     std::lock_guard<std::mutex> lock(documentMutex);
     if (microUndo.empty())
         return;
+    applyMicroPadSelectionLocked();
     microRedo.push_back(microWorkspace);
     microWorkspace = microUndo.back();
     microUndo.pop_back();
@@ -143,40 +280,59 @@ void Processor::redoMicrotonal() {
     std::lock_guard<std::mutex> lock(documentMutex);
     if (microRedo.empty())
         return;
+    applyMicroPadSelectionLocked();
     microUndo.push_back(microWorkspace);
     microWorkspace = microRedo.back();
     microRedo.pop_back();
     publishMicrotonalLocked();
 }
-void Processor::selectMicrotonalVariation(int index) {
+juce::Result Processor::selectMicrotonalVariation(int index, bool performancePad) {
     std::lock_guard<std::mutex> lock(documentMutex);
+    applyMicroPadSelectionLocked();
     index = std::clamp(index, 0, microtonal::slotCount - 1);
     if (index == microWorkspace.selected)
-        return;
+        return juce::Result::ok();
+    const auto& target = microWorkspace.variations[size_t(index)];
+    if (microtonalMode.load() && (performancePad || previewRequested() || (isPlaying() && !panicRequested.load())) &&
+        microPlaybackSource != 1) {
+        std::string error;
+        if (microPlaybackSource == 2)
+            microtonalPlaybackClipLocked(2, &target, &error);
+        else if (target.count == 0)
+            error = "Choose a variation containing a melody.";
+        if (!error.empty()) {
+            const juce::String message(error);
+            assignStatusLocked(message);
+            return juce::Result::fail(message);
+        }
+    }
     microWorkspace.selected = index;
-    microWorkspace.clip = microWorkspace.variations[size_t(index)];
-    microWorkspace.stats.best = microtonal::evaluate(microWorkspace.clip, microWorkspace.settings);
-    publishMicrotonalLocked();
+    microWorkspace.clip = target;
+    microWorkspace.stats.best = evaluateWorkspaceMelody(microWorkspace);
+    publishMicrotonalLocked(false, false);
+    return juce::Result::ok();
 }
 void Processor::pinMicrotonalVariation(int index) {
     std::lock_guard<std::mutex> lock(documentMutex);
+    applyMicroPadSelectionLocked();
     index = std::clamp(index, 0, microtonal::slotCount - 1);
     pushMicrotonalHistoryLocked();
     auto& clip = microWorkspace.variations[size_t(index)];
     clip.favourite = !clip.favourite;
     if (index == microWorkspace.selected)
         microWorkspace.clip = clip;
-    publishMicrotonalLocked();
+    publishMicrotonalLocked(false, false);
 }
 void Processor::setMicrotonalClip(microtonal::Clip clip) {
     if (!microtonal::valid(clip) || clip.polyphonic)
         return;
     cancelled.store(true);
     std::lock_guard<std::mutex> lock(documentMutex);
+    applyMicroPadSelectionLocked();
     pushMicrotonalHistoryLocked();
     microWorkspace.clip = clip;
     microWorkspace.variations[size_t(microWorkspace.selected)] = clip;
-    microWorkspace.stats.best = microtonal::evaluate(clip, microWorkspace.settings);
+    microWorkspace.stats.best = evaluateWorkspaceMelody(microWorkspace);
     publishMicrotonalLocked();
 }
 juce::Result Processor::setMicrotonalChordSettings(const microtonal::ChordSettings& settings) {
@@ -185,33 +341,53 @@ juce::Result Processor::setMicrotonalChordSettings(const microtonal::ChordSettin
     if (microSearchActive.load())
         cancelled.store(true);
     std::lock_guard<std::mutex> lock(documentMutex);
+    applyMicroPadSelectionLocked();
     microWorkspace.chordSettings = settings;
-    publishMicrotonalLocked();
+    publishMicrotonalLocked(true, false);
     return juce::Result::ok();
 }
 juce::Result Processor::revoiceMicrotonalChords() {
     cancelled.store(true);
     std::lock_guard<std::mutex> lock(documentMutex);
+    applyMicroPadSelectionLocked();
     const auto result = microtonal::revoiceChords(microWorkspace.chords, microWorkspace.settings,
                                                   microWorkspace.chordSettings);
     if (result.count == 0)
         return juce::Result::fail("Generate chords first, or choose a wider register.");
     pushMicrotonalHistoryLocked();
     microWorkspace.chords = result;
+    microWorkspace.stats.best = evaluateWorkspaceMelody(microWorkspace);
     microWorkspace.chordStats.best =
         microtonal::evaluateChords(result, microWorkspace.settings, microWorkspace.chordSettings);
     publishMicrotonalLocked();
     return juce::Result::ok();
 }
 juce::Result Processor::setMicrotonalSettings(const microtonal::Settings& s) {
+    std::lock_guard<std::mutex> lock(documentMutex);
+    return setMicrotonalSettingsLocked(s);
+}
+juce::Result Processor::setMicrotonalSettingsLocked(const microtonal::Settings& s) {
     if (!microtonal::valid(s))
         return juce::Result::fail("Invalid microtonal settings.");
     // A new pitch space applies to the next search; the existing clip retains its exact tuning.
-    if (microSearchActive.load())
+    applyMicroPadSelectionLocked();
+    const auto& old = microWorkspace.settings;
+    const bool pairTimingChanged = microPlaybackSource == 2 &&
+        (s.swing != old.swing || s.gate != old.gate || s.humanize != old.humanize);
+    if (pairTimingChanged && isMicrotonalMode() && (previewRequested() || (isPlaying() && !panicRequested.load()))) {
+        std::string error;
+        if (performedPair(microWorkspace.clip, microWorkspace.chords, s, &error).count == 0) {
+            const juce::String reason(error);
+            assignStatusLocked(reason);
+            return juce::Result::fail(reason);
+        }
+    }
+    const bool searchInputsChanged = !sameSearchSettings(s, old);
+    if (searchInputsChanged && microSearchActive.load())
         cancelled.store(true);
-    std::lock_guard<std::mutex> lock(documentMutex);
+    const bool padClipsChanged = s.midiPads != old.midiPads || pairTimingChanged;
     microWorkspace.settings = s;
-    publishMicrotonalLocked();
+    publishMicrotonalLocked(searchInputsChanged, padClipsChanged);
     return juce::Result::ok();
 }
 void Processor::setMicrotonalMode(bool enabled) {
@@ -222,35 +398,31 @@ void Processor::setMicrotonalMode(bool enabled) {
     if (microtonalMode.load() == enabled)
         return;
     panic();
+    microHostMuted.store(false);
     microtonalMode.store(enabled);
 }
 void Processor::startMicrotonalAudition(int source) {
     setMicrotonalMode(true);
-    auto s = microtonalSnapshot().settings;
-    if (s.followHost) {
-        s.followHost = false;
-        setMicrotonalSettings(s);
-    }
     {
         std::lock_guard<std::mutex> lock(documentMutex);
-        const auto clip = microtonalPlaybackClipLocked(source);
+        applyMicroPadSelectionLocked();
+        std::string error;
+        const auto clip = microtonalPlaybackClipLocked(source, nullptr, &error);
         if (clip.count == 0) {
-            assignStatusLocked("Generate compatible microtonal material before playback.");
+            assignStatusLocked(error.empty() ? juce::String("Generate compatible microtonal material before playback.")
+                                             : juce::String(error));
             return;
         }
         if (microPlaybackSource != source) {
             microPlaybackSource = source;
-            publishMicrotonalLocked();
+            publishMicrotonalLocked(false);
         }
     }
+    microHostMuted.store(false);
     setPreview(true);
 }
 void Processor::stopMicrotonalAudition() {
-    auto s = microtonalSnapshot().settings;
-    if (s.followHost) {
-        s.followHost = false;
-        setMicrotonalSettings(s);
-    }
+    microHostMuted.store(true);
     panic();
 }
 void Processor::performMicrotonalSearch(const SearchJob& job) {
@@ -266,7 +438,7 @@ void Processor::performMicrotonalSearch(const SearchJob& job) {
                             : 0.5f + value * 0.5f;
             progress.store(job.microAction == 2 ? (harmony ? value * 0.5f : 0.5f + value * 0.5f) : value);
             std::lock_guard<std::mutex> lock(documentMutex);
-            if (microRevision.load() == job.startRevision) {
+            if (microSearchRevision == job.startRevision) {
                 if (harmony)
                     microWorkspace.chordStats = stats;
                 else
@@ -284,6 +456,8 @@ void Processor::performMicrotonalSearch(const SearchJob& job) {
             return;
         }
         if (job.microAction == 2 || job.microAction == 3) {
+            if (!microtonal::sameTuning(settings.tuning, chords.tuning))
+                settings.paletteCount = 0;
             settings.tuning = chords.tuning;
             settings.baseHz = chords.baseHz;
             settings.bars = 0;
@@ -309,33 +483,86 @@ void Processor::performMicrotonalSearch(const SearchJob& job) {
                 [&](const microtonal::Stats& stat) { report(stat, false); }, &results,
                 compatible ? &chords : nullptr);
         std::lock_guard<std::mutex> lock(documentMutex);
+        applyMicroPadSelectionLocked();
         if (!cancelled.load() && (job.microAction == 1 || clip.count > 0) &&
-            microRevision.load() == job.startRevision) {
-            pushMicrotonalHistoryLocked();
-            if (createChords)
-                microWorkspace.chords = chords;
-            if (job.microAction == 2 || job.microAction == 3)
-                microWorkspace.settings = settings;
-            if (job.microAction != 1) {
-                int next = 0, best = -1;
-                for (int i = 0; i < microtonal::slotCount && next < int(results.size()); ++i)
-                    if (!microWorkspace.variations[size_t(i)].favourite) {
-                        if (best < 0)
-                            best = i;
-                        microWorkspace.variations[size_t(i)] = results[size_t(next++)];
-                    }
-                if (best >= 0)
-                    microWorkspace.selected = best;
-                microWorkspace.clip = microWorkspace.variations[size_t(microWorkspace.selected)];
-            }
-            assignStatusLocked(createChords ? "Microtonal chords ready." : "Microtonal melody bank ready.");
-            publishMicrotonalLocked();
+            microSearchRevision == job.startRevision) {
+            commitMicrotonalSearchLocked(job, settings, chords, results);
         }
     } catch (const std::exception& e) {
         setStatus("Generation failed: " + juce::String(e.what()));
     }
     microSearchActive.store(false);
     busy.store(false);
+}
+void Processor::commitMicrotonalSearchLocked(const SearchJob& job, const microtonal::Settings& settings,
+                                            const microtonal::Clip& chords, std::vector<microtonal::Clip>& melodies) {
+    auto& bank = microWorkspace.variations;
+    const bool writesMelody = job.microAction != 1;
+    const bool writesChords = job.microAction == 1 || job.microAction == 2;
+    const bool pairedAction = job.microAction == 2 || job.microAction == 3;
+    const bool playingPair = microtonalMode.load() && microPlaybackSource == 2 &&
+                             (isPlaying() || previewRequested());
+    const auto firstEditable = std::find_if(bank.begin(), bank.end(), [](const auto& c) { return !c.favourite; });
+    if (writesMelody && firstEditable == bank.end()) {
+        assignStatusLocked("Unpin a variation to receive the new melody.");
+        return;
+    }
+    const int current = microWorkspace.selected;
+    const int destination = !writesMelody || job.microStartSlot != current ? current
+                                                                           : int(firstEditable - bank.begin());
+    if (pairedAction || playingPair) {
+        // The performer may have changed selection, pins, or gate while this job ran.
+        std::string error;
+        if ((!writesMelody || bank[size_t(destination)].favourite) &&
+            performedPair(bank[size_t(destination)], chords, microWorkspace.settings, &error).count == 0) {
+            assignStatusLocked(juce::String(error));
+            return;
+        }
+        if (writesMelody) {
+            melodies.erase(std::remove_if(melodies.begin(), melodies.end(), [&](const auto& c) {
+                return performedPair(c, chords, microWorkspace.settings, &error).count == 0;
+            }), melodies.end());
+            if (melodies.empty()) {
+                assignStatusLocked(juce::String(error));
+                return;
+            }
+        }
+    }
+
+    pushMicrotonalHistoryLocked();
+    if (writesChords)
+        microWorkspace.chords = chords;
+    if (pairedAction) {
+        auto& active = microWorkspace.settings;
+        active.tuning = settings.tuning;
+        active.baseHz = settings.baseHz;
+        active.palette = settings.palette;
+        active.paletteCount = settings.paletteCount;
+        active.bars = settings.bars;
+        active.beats = settings.beats;
+        active.numerator = settings.numerator;
+        active.denominator = settings.denominator;
+        active.groups = settings.groups;
+        active.groupCount = settings.groupCount;
+        active.groupUnit = settings.groupUnit;
+        active.mode = settings.mode;
+    }
+    if (writesMelody) {
+        size_t next = 0;
+        bool filledDestination = false;
+        for (int i = 0; i < microtonal::slotCount && next < melodies.size(); ++i)
+            if (!bank[size_t(i)].favourite) {
+                bank[size_t(i)] = melodies[next++];
+                filledDestination |= i == destination;
+            }
+        if (!filledDestination && !bank[size_t(destination)].favourite)
+            bank[size_t(destination)] = melodies.front();
+        microWorkspace.selected = destination;
+        microWorkspace.clip = bank[size_t(destination)];
+    }
+    microWorkspace.stats.best = evaluateWorkspaceMelody(microWorkspace);
+    assignStatusLocked(writesChords ? "Microtonal chords ready." : "Microtonal melody bank ready.");
+    publishMicrotonalLocked();
 }
 void Processor::releaseMicroVoice(int index, int sample, juce::MidiBuffer& midi) {
     auto& v = microVoices[size_t(index)];
@@ -379,14 +606,38 @@ void Processor::startMicroVoice(const microtonal::Clip& clip, const microtonal::
     v.sound.increment = microtonal::frequency(clip, n.degree) / rate;
     ++audioNoteOnSerial;
 }
-void Processor::processMicrotonalBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi) {
-    bool changed = false;
+bool Processor::requestMicroPad(int key, bool transportRunning) {
+    const int slot = key - 48;
+    if (!audioMicro.settings.midiPads || (audioMicro.source == 1 && transportRunning) || !audioMicroPads ||
+        slot < 0 || slot >= microtonal::slotCount || slot == audioMicro.slot)
+        return false;
+    const auto& target = (*audioMicroPads)[size_t(slot)];
+    auto choice = microPadSelection.load();
+    // A concurrent restore or UI publication supersedes input for the older bank.
+    if (!target.count || (choice >> 4) != audioMicroRevision ||
+        !microPadSelection.compare_exchange_strong(choice, (audioMicroRevision << 4) | uint64_t(slot)))
+        return false;
+    // While chords are stopped a pad can still prepare a melody for the next
+    // solo or duet. Space and DAW Play continue to resume the chosen source.
+    if (audioMicro.source == 1)
+        return false;
+    audioMicro.slot = slot;
+    audioMicro.clip = target;
+    microClipPending = slot != soundingMicroSlot;
+    return microClipPending;
+}
+void Processor::processMicrotonalBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi,
+                                       const HostTransport& host) {
     {
         juce::SpinLock::ScopedTryLockType lock(exchangeLock);
         if (lock.isLocked() && pendingMicroRevision != audioMicroRevision) {
             audioMicro = pendingMicro;
             audioMicroRevision = pendingMicroRevision;
-            changed = true;
+            microClipPending = true;
+            if (newMicroPads) {
+                pendingMicroPads.swap(audioMicroPads);
+                newMicroPads = false;
+            }
         }
     }
     const bool entering = !audioMicrotonalMode;
@@ -405,38 +656,54 @@ void Processor::processMicrotonalBlock(juce::AudioBuffer<float>& audio, juce::Mi
         transpose = 0;
         outputConfigured = false;
         microWasRunning = false;
+        microLoopBoundary = false;
+        microClipPending = true;
         audioMicrotonalMode = true;
         clearVisualState();
     }
     const auto& s = audioMicro.settings;
-    const auto& clip = audioMicro.clip;
-    double bpm = s.tempo, ppq = 0;
-    bool hostPlaying = false, hasPpq = false;
-    if (s.followHost || s.hostMeter)
-        if (auto* head = getPlayHead())
-            if (auto position = head->getPosition()) {
-                hostPlaying = s.followHost && position->getIsPlaying();
-                if (auto signature = position->getTimeSignature()) {
-                    hostNumerator.store(signature->numerator);
-                    hostDenominator.store(signature->denominator);
-                } else {
-                    hostNumerator.store(0);
-                    hostDenominator.store(0);
-                }
-                if (auto b = position->getBpm(); s.followHost && b && std::isfinite(*b))
-                    bpm = std::clamp(*b, 20.0, 400.0);
-                if (auto p = position->getPpqPosition(); p && std::isfinite(*p)) {
-                    ppq = *p;
-                    hasPpq = true;
-                }
-            }
+    const auto& clip = soundingMicroClip;
+    const bool follow = s.followHost && host.available;
+    const bool hostPlaying = follow && host.playing, hasPpq = host.hasPpq;
+    const double ppq = s.hostMeter ? host.barAlignedPpq : host.ppq;
+    const double bpm = follow && host.bpm > 0 ? host.bpm : s.tempo;
     displayTempo.store(bpm);
     const double step = bpm / (60.0 * rate);
     const bool panicNow = panicRequested.exchange(false);
-    bool run = !panicNow && clip.count > 0 && (s.followHost ? hostPlaying : preview.load());
-    const int mode = s.mpe || clip.polyphonic ? 2 : 1;
-    const bool jump = s.followHost && hasPpq && hostPlaying &&
-                      (!microWasHostPlaying || std::abs(ppq - microExpectedPpq) > 2 * step);
+    // An explicit preview may play while the DAW is stopped. Once it rolls, the host owns
+    // play/stop and phase again. A local Stop mutes the current run without changing the preset.
+    const bool manualPlay = hostPlaying ? preview.exchange(false) : preview.load();
+    if (!hostPlaying)
+        microHostMuted.store(false);
+    // Stop and Play can arrive between the same two callbacks. Send the pending
+    // cleanup first, then honour the newer Play at sample zero of this block.
+    bool transportRunning = (!panicNow || manualPlay) && (hostPlaying ? !microHostMuted.load() : manualPlay);
+    bool run = transportRunning;
+    const bool jump = hostPlaying && hasPpq &&
+                      (!microWasHostPlaying || !microHadHostPpq || std::abs(ppq - microExpectedPpq) > 2 * step);
+    // A selection is immediately editable in the document. The audio thread holds the last
+    // sounding clip until its own loop ends. Further selections overwrite the single request.
+    const bool defer = run && microWasRunning && !jump && cached.quantiseSwitch->load() > 0.5f &&
+                       soundingMicroSource == audioMicro.source && soundingMicroSlot >= 0 &&
+                       soundingMicroSlot != audioMicro.slot;
+    auto useRequestedClip = [this] {
+        soundingMicroClip = audioMicro.clip;
+        soundingMicroSlot = audioMicro.slot;
+        soundingMicroSource = audioMicro.source;
+        microClipPending = false;
+    };
+    const bool sourceChanged = soundingMicroSource != audioMicro.source;
+    const bool samePart = !sourceChanged && soundingMicroSlot == audioMicro.slot;
+    bool changed = false;
+    if (microClipPending && !defer) {
+        changed = !samePart || !sameSoundingClip(clip, audioMicro.clip);
+        if (changed)
+            useRequestedClip();
+        else
+            microClipPending = false;
+    }
+    run = run && clip.count > 0;
+    const int mode = s.mpe || audioMicro.source != 0 ? 2 : 1;
     if (entering || changed || jump || run != microWasRunning || mode != outputMode || panicNow) {
         allOff(0, outputMidi);
         if (mode != outputMode)
@@ -444,8 +711,15 @@ void Processor::processMicrotonalBlock(juce::AudioBuffer<float>& audio, juce::Mi
         outputMode = mode;
         outputBendRange = 2;
         outputConfigured = false;
-        microPhase = s.followHost && hasPpq ? std::fmod(std::max(0.0, ppq), clip.length) : 0;
+        const bool continuing = (samePart || defer || sourceChanged) &&
+                                !entering && !panicNow && microWasRunning && run && !jump;
+        if (!continuing)
+            microElapsed = hostPlaying && hasPpq ? ppq : 0.0;
+        else if (sourceChanged)
+            microElapsed = microPhase;
+        microPhase = loopPosition(microElapsed, clip.length);
         nextMicroNote = 0;
+        microLoopBoundary = false;
         microChannel = 0;
         while (nextMicroNote < clip.count &&
                microtonal::performedEvent(clip, nextMicroNote, s).start < microPhase - step * 0.5 &&
@@ -461,27 +735,52 @@ void Processor::processMicrotonalBlock(juce::AudioBuffer<float>& audio, juce::Mi
         }
         resetOutput(0, outputMidi);
     }
-    if (run && !outputConfigured) {
-        microtonalSetup(mode, 2, [&](const juce::MidiMessage& m) { outputMidi.addEvent(m, 0); });
-        outputConfigured = true;
-    }
+    auto configureIfRunning = [&](int sample) {
+        if (run && !outputConfigured) {
+            microtonalSetup(mode, 2, [&](const juce::MidiMessage& m) { outputMidi.addEvent(m, sample); });
+            outputConfigured = true;
+        }
+    };
+    configureIfRunning(0);
     auto incoming = midi.cbegin();
     const auto end = midi.cend();
     float peak = 0;
     for (int sample = 0; sample < audio.getNumSamples(); ++sample) {
         while (incoming != end && (*incoming).samplePosition <= sample) {
             const auto event = *incoming;
-            // Only channel-mode resets affect this workspace. Inspect short
-            // messages directly; constructing a long SysEx copy would allocate.
+            // Read short messages in place. A pad selects a slot and leaves the transport alone.
             if (event.numBytes == 3 && (event.data[0] & 0xf0) == 0xb0 &&
                 (event.data[1] == 120 || event.data[1] == 123)) {
                 allOff(sample, outputMidi);
                 resetOutput(sample, outputMidi);
                 preview.store(false);
+                transportRunning = false;
                 run = false;
+            } else if (event.numBytes == 3 && (event.data[0] & 0xf0) == 0x90 &&
+                       event.data[2] != 0 && requestMicroPad(event.data[1], transportRunning)) {
+                const bool waitForLoop = run && cached.quantiseSwitch->load() > 0.5f &&
+                                         (sample > 0 || microWasRunning);
+                if (!waitForLoop) {
+                    allMicroOff(sample, outputMidi);
+                    useRequestedClip();
+                    nextMicroNote = 0;
+                    microElapsed = hostPlaying && hasPpq ? ppq + sample * step : 0.0;
+                    microPhase = loopPosition(microElapsed, clip.length);
+                    microChannel = 0;
+                    run = transportRunning;
+                    configureIfRunning(sample);
+                }
             }
-            // This workspace has no 12-TET keyboard triggers or semitone transposition.
             ++incoming;
+        }
+        if (microLoopBoundary) {
+            microLoopBoundary = false;
+            if (microClipPending) {
+                allMicroOff(sample, outputMidi);
+                useRequestedClip();
+                run = transportRunning && clip.count > 0;
+                microElapsed = microPhase;
+            }
         }
         for (int voice = 0; voice < 15; ++voice)
             if (microVoices[size_t(voice)].sound.on && microVoices[size_t(voice)].sound.remaining <= 1e-9)
@@ -506,16 +805,22 @@ void Processor::processMicrotonalBlock(juce::AudioBuffer<float>& audio, juce::Mi
         peak = std::max(peak, std::abs(value));
         if (run) {
             microPhase += step;
+            microElapsed += step;
             if (microPhase >= clip.length - step * 0.0001) {
-                microPhase = std::fmod(microPhase, clip.length);
+                microPhase = std::max(0.0, microPhase - clip.length);
                 nextMicroNote = 0;
+                microLoopBoundary = true;
                 if (s.evolveEachLoop && !clip.polyphonic)
                     microEvolveRequested.store(true);
             }
         }
     }
     microWasRunning = run;
+    microLoopProgress.store(run ? float(microPhase / clip.length) : 0.0f, std::memory_order_relaxed);
+    heardMicroSlot.store(run ? soundingMicroSlot : -1);
+    queuedMicroSlot.store(run && microClipPending ? audioMicro.slot : -1);
     microWasHostPlaying = hostPlaying;
+    microHadHostPpq = hasPpq;
     microExpectedPpq = ppq + audio.getNumSamples() * step;
     playing.store(run);
     playBeat.store(run ? microPhase : -1);
@@ -537,7 +842,11 @@ juce::Result Processor::exportMicrotonalMidi(const juce::File& file, int source)
     {
         std::lock_guard<std::mutex> lock(documentMutex);
         workspace.settings = microWorkspace.settings;
-        workspace.clip = microtonalPlaybackClipLocked(source);
+        std::string error;
+        workspace.clip = microtonalPlaybackClipLocked(source, &microWorkspace.variations[size_t(requestedMicroSlot())],
+                                                     &error);
+        if (!error.empty())
+            return juce::Result::fail(juce::String(error));
     }
     const auto& clip = workspace.clip;
     if (clip.count == 0)
@@ -547,7 +856,7 @@ juce::Result Processor::exportMicrotonalMidi(const juce::File& file, int source)
         m.setTimeStamp(beat * 960);
         sequence.addEvent(m);
     };
-    add(juce::MidiMessage::tempoMetaEvent(int(60000000.0 / workspace.settings.tempo)), 0);
+    add(midiTempo(workspace.settings.followHost, workspace.settings.tempo), 0);
     add(juce::MidiMessage::timeSignatureMetaEvent(clip.numerator, clip.denominator), 0);
     std::array<int, 16> groups = clip.groups;
     int count = clip.groupCount, unit = clip.groupUnit;
@@ -607,9 +916,12 @@ juce::Result Processor::exportMicrotonalMidi(const juce::File& file, int source)
 }
 juce::ValueTree Processor::microtonalStateLocked() const {
     const auto& s = microWorkspace.settings;
+    const int slot = requestedMicroSlot();
     juce::ValueTree root(
         "MicrotonalWorkspace",
-        {{"version", 2}, {"active", microtonalMode.load()}, {"selected", microWorkspace.selected}});
+        {{"version", 2}, {"active", microtonalMode.load()}, {"selected", slot}});
+    if (s.followHost && microPlaybackSource.load() != 0)
+        root.setProperty("playbackSource", microPlaybackSource.load(), nullptr);
     juce::ValueTree settings("Settings", {{"baseHz", s.baseHz},
                                           {"beats", s.beats},
                                           {"tempo", s.tempo},
@@ -644,10 +956,13 @@ juce::ValueTree Processor::microtonalStateLocked() const {
     settings.setProperty("humanize", s.humanize, nullptr);
     settings.setProperty("crossover", s.crossover, nullptr);
     settings.setProperty("hostMeter", s.hostMeter, nullptr);
+    settings.setProperty("midiPads", s.midiPads, nullptr);
     settings.setProperty("evolveEachLoop", s.evolveEachLoop, nullptr);
+    settings.setProperty("degrees", juce::String(microtonal::degreePaletteText(s)), nullptr);
+    settings.setProperty("pitchGrammar", static_cast<int>(s.grammar), nullptr);
     settings.addChild(tuningState(s.tuning), -1, nullptr);
     root.addChild(settings, -1, nullptr);
-    root.addChild(microClipState(microWorkspace.clip, "Sequence"), -1, nullptr);
+    root.addChild(microClipState(microWorkspace.variations[size_t(slot)], "Sequence"), -1, nullptr);
     root.addChild(microClipState(microWorkspace.chords, "Chords"), -1, nullptr);
     juce::ValueTree bank("Variations");
     for (const auto& c : microWorkspace.variations)
@@ -716,7 +1031,19 @@ bool Processor::readMicrotonalState(const juce::ValueTree& root, MicrotonalWorks
     s.humanize = state.getProperty("humanize", 0.0);
     s.crossover = state.getProperty("crossover", 0.9);
     s.hostMeter = state.getProperty("hostMeter", false);
+    s.midiPads = state.getProperty("midiPads", false);
     s.evolveEachLoop = state.getProperty("evolveEachLoop", false);
+    const juce::var grammar = state.getProperty("pitchGrammar", 0);
+    // XML restores numeric ValueTree properties as strings. Accept only the canonical enum IDs.
+    const auto grammarId = grammar.toString();
+    if (grammarId != "0" && grammarId != "1" && grammarId != "2")
+        return false;
+    s.grammar = static_cast<microtonal::PitchGrammar>(grammarId.getIntValue());
+    {
+        std::string error;
+        if (!microtonal::setDegreePalette(s, state.getProperty("degrees", "").toString().toStdString(), error))
+            return false;
+    }
     if (state.getProperty("groups").toString().isNotEmpty()) {
         std::string error;
         if (!composer::parseGrouping(state.getProperty("groups").toString().toStdString(), s.groups,
@@ -759,7 +1086,7 @@ bool Processor::readMicrotonalState(const juce::ValueTree& root, MicrotonalWorks
             return false;
     }
     workspace.variations[size_t(workspace.selected)] = workspace.clip;
-    workspace.stats.best = microtonal::evaluate(workspace.clip, s);
+    workspace.stats.best = evaluateWorkspaceMelody(workspace);
     workspace.chordStats.best = microtonal::evaluateChords(workspace.chords, s, workspace.chordSettings);
     return true;
 }

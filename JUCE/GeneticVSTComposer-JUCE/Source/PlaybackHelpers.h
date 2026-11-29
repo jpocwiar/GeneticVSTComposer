@@ -5,6 +5,10 @@
 
 // Shared by audition playback and MIDI export. Internal linkage per translation unit.
 namespace {
+double loopPosition(double beat, double length) {
+    const double position = std::fmod(beat, length);
+    return position < 0 ? position + length : position;
+}
 double swingTime(double time, double grid, double amount) {
     const double pair = std::floor(time / (2.0 * grid)) * (2.0 * grid);
     const double offset = time - pair;

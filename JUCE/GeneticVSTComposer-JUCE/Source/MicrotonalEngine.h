@@ -18,6 +18,7 @@ struct Tuning {
     int divisions = 7;
     std::array<Ratio, maxDegrees> ratios{};
 };
+enum class PitchGrammar { ratioAffinity, scaleSteps, harmonicSeries };
 struct Settings {
     Tuning tuning;
     double baseHz = 130.8127826503, beats = 16, tempo = 120;
@@ -34,6 +35,11 @@ struct Settings {
     double swing = 0, gate = 1, humanize = 0, crossover = 0.9;
     bool lockRhythm = false;
     bool hostMeter = false, evolveEachLoop = false;
+    bool midiPads = false;
+    // Empty means the complete pitch space; otherwise sorted octave-relative degrees including 0.
+    std::array<int, maxDegrees> palette{};
+    int paletteCount = 0;
+    PitchGrammar grammar = PitchGrammar::ratioAffinity;
 };
 struct Event {
     double start = 0, duration = 0.5;
@@ -81,6 +87,10 @@ bool valid(const ChordSettings&);
 double phraseLength(const Settings&);
 int metricWeight(double beat, const Settings&);
 bool setGrouping(Settings&, const std::string&, std::string& error);
+bool setDegreePalette(Settings&, const std::string&, std::string& error);
+bool setGeneratedPalette(Settings&, int tones, std::string& error);
+std::string degreePaletteText(const Settings&);
+double musicalSimilarity(const Clip&, const Clip&);
 bool sameTuning(const Tuning&, const Tuning&);
 bool parseRatios(const std::string&, Tuning&, std::string& error);
 std::string ratioText(const Tuning&);
@@ -96,6 +106,6 @@ Clip generateChords(const Settings&, const ChordSettings&, const std::atomic<boo
                     const std::function<void(const Stats&)>& progress = {});
 Score evaluateChords(const Clip&, const Settings&, const ChordSettings&);
 Clip revoiceChords(const Clip&, const Settings&, const ChordSettings&);
-Clip combine(const Clip& melody, const Clip& chords);
+Clip combine(const Clip& melody, const Clip& chords, std::string* error = nullptr);
 Event performedEvent(const Clip&, int index, const Settings&);
 } // namespace microtonal

@@ -134,7 +134,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout Processor::createParameters(
     number("volume", "Monitor level", 0, 1, 0.65f);
     toggle("snap", "Fit to scale", false);
     toggle("lockRhythm", "Keep rhythm", false);
-    toggle("follow", "Follow host transport", false);
+    toggle("follow", "Follow host transport", true);
     toggle("monitor", "Internal sound", true);
     toggle("quantiseSwitch", "Switch at next loop", true);
     choice("tuning", "Microtonal tuning", tuningNames(), 0);
@@ -179,7 +179,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout Processor::createParameters(
            0);
     choice("chordRhythmShape", "Chord rhythm shape", {"Even", "Long-short", "Short-long"}, 0);
     toggle("chordMidiOut", "Chord MIDI output", false);
-    toggle("hostMeter", "Follow host meter", false);
+    toggle("hostMeter", "Follow host meter", true);
     toggle("capturePhrase", "Capture phrase", false);
     toggle("evolveEachLoop", "Evolve each loop", false);
     number("auditionReverb", "Audition reverb", 0, 1, 0.15f);
@@ -187,6 +187,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout Processor::createParameters(
     number("chordColour", "Chord colour", 0, 1, 0.45f);
     number("chordMood", "Chord mood", 0, 1, 0.5f);
     choice("riffCell", "Riff cell length", {"One bar", "Half bar", "Two bars"}, 0);
+    number("melodicMotion", "Melodic movement", 0, 1, 0.5f);
     return p;
 }
 GeneticVSTComposerJUCEAudioProcessor::GeneticVSTComposerJUCEAudioProcessor()
@@ -195,6 +196,12 @@ GeneticVSTComposerJUCEAudioProcessor::GeneticVSTComposerJUCEAudioProcessor()
       pendingBank(bank), audioBank(bank),
       captureEvents(std::make_unique<std::array<CaptureEvent, captureCapacity>>()) {
     cacheAudioParameters();
+    // New phrases span four bars even when the host uses an odd or compound meter.
+    // The engine's explicit beat-length mode remains available to imported and older phrases.
+    microWorkspace.settings.bars = 4;
+    microWorkspace.settings.followHost = true;
+    microWorkspace.settings.hostMeter = true;
+    publishMicrotonalLocked();
     pendingComposition = std::make_unique<CompositionSchedule>();
     audioComposition = std::make_unique<CompositionSchedule>();
     clearVisualState();
@@ -236,10 +243,18 @@ void Processor::prepareToPlay(double sampleRate, int) {
     phase = 0;
     nextNote = 0;
     wasPlaying = wasHostPlaying = false;
+    microHostMuted.store(false);
+    hostMeterSignature.store(0);
+    hostBpm.store(0);
+    hostHadTransport = false;
+    expectedPpq = microExpectedPpq = captureClock = 0;
+    hadHostPpq = false;
     audioMicrotonalMode = microWasRunning = microWasHostPlaying = false;
     audioCompositionMode = false;
-    compositionRequested.store(false);
-    compositionSourceSelected.store(false);
+    if (cached.follow->load() <= 0.5f) {
+        compositionRequested.store(false);
+        compositionSourceSelected.store(false);
+    }
     compositionPlaying.store(false);
     heardCompositionSection.store(-1);
     trigger = -1;
@@ -261,8 +276,13 @@ void Processor::prepareToPlay(double sampleRate, int) {
     reverbMix.setCurrentAndTargetValue(cached.auditionReverb->load());
 }
 void Processor::releaseResources() {
-    compositionRequested.store(false);
-    compositionSourceSelected.store(false);
+    hostMeterSignature.store(0);
+    hostBpm.store(0);
+    hostHadTransport.store(false);
+    if (cached.follow->load() <= 0.5f) {
+        compositionRequested.store(false);
+        compositionSourceSelected.store(false);
+    }
     compositionPlaying.store(false);
     heardCompositionSection.store(-1);
     microWasRunning = microWasHostPlaying = false;
@@ -516,6 +536,7 @@ composer::Clip Processor::chordClipSnapshot() const {
     return chordClip;
 }
 juce::Result Processor::generateChords() {
+    applyHostMeter();
     composer::ChordGenerationSettings s;
     s.root = int(param("root"));
     s.scale = scaleIndex();
@@ -737,14 +758,42 @@ void Processor::setArrangementForm(int form) {
 void Processor::applyHostMeter() {
     if (cached.hostMeter->load() <= 0.5f)
         return;
-    const int numerator = hostNumerator.load();
-    const int denominator = hostDenominator.load();
+    const int signature = hostMeterSignature.load();
+    const int numerator = signature >> 8, denominator = signature & 255;
     if (numerator < 1 || denominator < 1)
         return;
     const auto current = timeSignature();
     if (current.numerator == numerator && current.denominator == denominator)
         return;
     setTimeSignature(juce::String(numerator) + "/" + juce::String(denominator));
+    std::lock_guard<std::mutex> lock(documentMutex);
+    int sum = 0;
+    for (int i = 0; i < groupCount; ++i)
+        sum += groups[size_t(i)];
+    if (groupCount > 0 && sum * denominator != numerator * groupUnit) {
+        groupCount = 0;
+        groupUnit = denominator;
+    }
+}
+bool Processor::applyMicrotonalHostMeterLocked() {
+    const auto& current = microWorkspace.settings;
+    const int signature = hostMeterSignature.load();
+    const int numerator = signature >> 8, denominator = signature & 255;
+    if (!current.hostMeter || !signature ||
+        (current.numerator == numerator && current.denominator == denominator))
+        return true;
+    auto updated = current;
+    updated.numerator = numerator;
+    updated.denominator = denominator;
+    updated.groupCount = 0;
+    updated.groupUnit = denominator;
+    if (!microtonal::valid(updated))
+        return false;
+    if (microSearchActive.load())
+        cancelled.store(true);
+    microWorkspace.settings = updated;
+    publishMicrotonalLocked(true, false);
+    return true;
 }
 void Processor::finishCapture() {
     const auto end = captureWrite.load(std::memory_order_acquire);
@@ -803,18 +852,14 @@ void Processor::timerCallback() {
 }
 void Processor::serviceMessageThread() {
     if (microtonalMode.load()) {
-        auto s = microtonalSnapshot().settings;
-        const int numerator = hostNumerator.load(), denominator = hostDenominator.load();
-        if (s.hostMeter && numerator > 0 && denominator > 0 &&
-            (s.numerator != numerator || s.denominator != denominator)) {
-            s.numerator = numerator;
-            s.denominator = denominator;
-            s.groupCount = 0;
-            s.groupUnit = denominator;
-            if (microtonal::valid(s))
-                setMicrotonalSettings(s);
+        bool evolve = false;
+        {
+            std::lock_guard<std::mutex> lock(documentMutex);
+            applyMicroPadSelectionLocked();
+            applyMicrotonalHostMeterLocked();
+            evolve = microWorkspace.settings.evolveEachLoop;
         }
-        if (s.evolveEachLoop && microEvolveRequested.load() && !busy.load()) {
+        if (evolve && microEvolveRequested.load() && !busy.load()) {
             microEvolveRequested.store(false);
             generateMicrotonal(true);
         }
@@ -984,6 +1029,7 @@ composer::Settings Processor::settings() const {
     constexpr double riffCells[]{1.0, 0.5, 2.0};
     s.riffCellBars = riffCells[juce::jlimit(0, 2, int(param("riffCell")))];
     s.dynamics = param("dynamics");
+    s.motion = param("melodicMotion");
     s.valence = param("valence");
     s.arousal = param("arousal");
     s.weirdness = param("weirdness");
@@ -1030,6 +1076,7 @@ void Processor::beginSearch(bool evolve, bool overHarmony, bool regionOnly, doub
         return;
     cancelled.store(false);
     progress.store(0);
+    applyHostMeter();
     auto s = settings();
     if (overHarmony) {
         const auto chords = chordClipSnapshot();
@@ -1119,7 +1166,6 @@ void Processor::generateMicrotonalFromChords() {
 void Processor::beginMicrotonalSearch(bool evolve, int action) {
     if (busy.exchange(true))
         return;
-    microSearchActive.store(true);
     cancelled.store(false);
     progress.store(0);
     SearchJob job;
@@ -1128,12 +1174,26 @@ void Processor::beginMicrotonalSearch(bool evolve, int action) {
     job.microAction = action;
     {
         std::lock_guard<std::mutex> lock(documentMutex);
+        applyMicroPadSelectionLocked();
+        if (!applyMicrotonalHostMeterLocked()) {
+            assignStatusLocked("This meter and bar count exceed 128 quarter-note beats. Choose fewer bars.");
+            busy.store(false);
+            return;
+        }
+        if (action != 1 && std::all_of(microWorkspace.variations.begin(), microWorkspace.variations.end(),
+                                       [](const microtonal::Clip& c) { return c.favourite; })) {
+            assignStatusLocked("Unpin a variation to receive the new melody.");
+            busy.store(false);
+            return;
+        }
+        microSearchActive.store(true);
         job.microSettings = microWorkspace.settings;
         job.microSettings.seed = uint32_t(seedGenerator.nextInt());
         job.microParent = microWorkspace.clip;
         job.microHarmony = microWorkspace.chords;
         job.microChords = microWorkspace.chordSettings;
-        job.startRevision = microRevision.load();
+        job.startRevision = microSearchRevision;
+        job.microStartSlot = microWorkspace.selected;
         if (action == 1 || action == 2)
             microWorkspace.chordStats = {};
         if (action != 1)
@@ -1229,6 +1289,7 @@ void Processor::applyPreset(int i) {
                          preset.arousal, preset.weirdness, preset.phraseType};
     for (int j = 0; j < 11; ++j)
         setParameter(ids[j], values[j]);
+    setParameter("melodicMotion", preset.dynamics);
     setParameter("low", preset.low);
     setParameter("high", preset.high);
     setStatus("Starting point loaded. Generate to create a new bank.");
@@ -1368,6 +1429,36 @@ juce::Result Processor::applyRegion(double start, double end, composer::RegionAc
     compareRequested.store(false);
     publishLocked();
     assignStatusLocked("Selected region edited. Notes outside the range and locked notes are preserved.");
+    return juce::Result::ok();
+}
+
+juce::Result Processor::previewAdjustment(double start, double end, composer::PhraseAdjustment action) {
+    if (int(action) < 0 || int(action) > int(composer::PhraseAdjustment::LessMovement))
+        return juce::Result::fail("Choose a phrase adjustment.");
+    auto s = settings();
+    std::lock_guard<std::mutex> lock(documentMutex);
+    if (draftActive)
+        return juce::Result::fail("Keep or discard the preview before shaping another phrase.");
+    const auto& source = bank[size_t(selected.load())];
+    if (!std::isfinite(start) || !std::isfinite(end) || start < 0 || end <= start || end > source.length)
+        return juce::Result::fail("Select a time range inside the phrase using the piano-roll ruler.");
+    auto result = composer::adjustPhrase(source, start, end, action, s);
+    const auto same = [](const composer::Note& a, const composer::Note& b) {
+        return a.start == b.start && a.duration == b.duration && a.pitch == b.pitch &&
+               a.cents == b.cents && a.velocity == b.velocity && a.locked == b.locked;
+    };
+    if (result.count == source.count && std::equal(result.notes.begin(), result.notes.begin() + result.count,
+                                                  source.notes.begin(), same))
+        return juce::Result::fail("No change is possible in this range. Check note locks, Keep rhythm and the grid.");
+    cancelled.store(true);
+    draft = result;
+    draftSlot = selected.load();
+    draftActive = true;
+    const char* names[]{"Denser", "Sparser", "More syncopation", "Less syncopation", "More pitch movement", "Less pitch movement"};
+    draftLabel = juce::String(names[int(action)]) + " / " + juce::String(start, 2) + " - " + juce::String(end, 2);
+    compareRequested.store(false);
+    publishLocked();
+    assignStatusLocked("Shape preview ready. Play to audition, then Keep preview or Discard.");
     return juce::Result::ok();
 }
 

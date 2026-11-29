@@ -45,6 +45,7 @@ void runCompositionPlaybackTests();
 void runAiMidiProviderTests(bool realInferenceEnabled = false);
 void runAiCompositionSmoke();
 void renderCompositionPanelPreviews(const juce::File&);
+void renderMusicalControlPreviews(const juce::File&);
 void renderMusicalExamples(const juce::File&);
 void renderHarmonyExamples(const juce::File&, bool controls);
 int main(int argc, char** argv) {
@@ -55,6 +56,11 @@ int main(int argc, char** argv) {
     setenv("COMPOSER_DISABLE_UI_PREFS", "1", 1);
 #endif
     const std::string requested = argc > 1 ? argv[1] : "all";
+    if (requested == "control-previews") {
+        require(argc == 3, "control preview rendering requires an output directory");
+        renderMusicalControlPreviews(juce::File(argv[2]));
+        return 0;
+    }
     if (requested == "composition-previews") {
         require(argc == 3, "composition preview rendering requires an output directory");
         renderCompositionPanelPreviews(juce::File(argv[2]));

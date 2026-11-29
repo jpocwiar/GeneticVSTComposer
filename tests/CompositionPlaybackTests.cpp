@@ -21,13 +21,19 @@ void parameter(Processor& processor, const char* id, float value) {
     setting->setValueNotifyingHost(setting->convertTo0to1(value));
 }
 struct Head : juce::AudioPlayHead {
-    double beat = 0;
+    double beat = 0, bpm = 120;
     bool playing = true;
+    juce::Optional<double> barStart;
+    juce::Optional<int64_t> barCount;
+    juce::Optional<TimeSignature> meter;
     juce::Optional<PositionInfo> getPosition() const override {
         PositionInfo result;
         result.setPpqPosition(beat);
-        result.setBpm(120);
+        result.setBpm(bpm);
         result.setIsPlaying(playing);
+        result.setTimeSignature(meter);
+        result.setPpqPositionOfLastBarStart(barStart);
+        result.setBarCount(barCount);
         return result;
     }
 };
@@ -114,9 +120,13 @@ void testHostSeekStopAndSourceRetention() {
     Head head;
     auto processor = fixture(heldPhrase(), true);
     processor->setPlayHead(&head);
+    head.playing = false;
     processor->auditionComposition(true);
-    parameter(*processor, "follow", 1);
     Frame frame;
+    render(*processor, frame);
+    check(processor->compositionArmed() && !processor->isPlaying() && !anyNoteOn(frame.midi),
+          "arming a composition with a stopped DAW must wait for host Play by default");
+    head.playing = true;
     head.beat = 1;
     render(*processor, frame);
     check(hasNote(frame.midi, true, 73, 1) && anyNoteOn(frame.midi, 16),
@@ -162,6 +172,95 @@ void testHostSeekStopAndSourceRetention() {
               std::abs(processor->playPosition() - (1.5 + blockSize / samplesPerBeat)) < 1e-7,
           "a looping section did not wrap the host seek into its own musical length");
     processor->setPlayHead(nullptr);
+}
+
+void testTransportDefaultsAndSessionRecall() {
+    Head head;
+    auto p = fixture(heldPhrase(72));
+    check(p->parameters.getRawParameterValue("hostMeter")->load() == 1 &&
+              p->parameters.getRawParameterValue("follow")->load() == 1,
+          "new bank did not follow DAW meter and transport");
+    auto micro = p->microtonalSnapshot().settings;
+    check(micro.followHost && micro.hostMeter && micro.bars == 4,
+          "new microtonal workspace did not default to four host-meter bars");
+    Frame frame;
+    p->setPlayHead(&head);
+    // After a meter change this 7/8 bar starts at PPQ 4, not a multiple of 3.5.
+    head.meter = juce::AudioPlayHead::TimeSignature{7, 8};
+    head.barStart = 4;
+    head.barCount = 1;
+    head.beat = 4.25;
+    auto riff = heldPhrase(63);
+    riff.favourite = true;
+    riff.length = riff.notes[0].duration = 3.5;
+    riff.numerator = 7;
+    riff.denominator = 8;
+    p->setClip(0, riff);
+    render(*p, frame);
+    check(hasNote(frame.midi, true, 63, 1) &&
+              std::abs(p->playPosition() - (0.25 + blockSize / samplesPerBeat)) < 1e-8,
+          "new bank did not chase the held note relative to the host downbeat");
+    // Generation may be requested between the audio callback and the next editor/timer tick.
+    parameter(*p, "customSearch", 1);
+    parameter(*p, "searchPopulation", 16);
+    parameter(*p, "searchGenerations", 1);
+    p->generate(false);
+    check(p->timeSignature().numerator == 7 && p->timeSignature().denominator == 8,
+          "host meter unavailable to the generator");
+    p->cancelGeneration();
+    for (double bpm : {12.0, 480.0}) {
+        head.bpm = bpm;
+        head.beat = 5;
+        render(*p, frame);
+        check(p->tempo() == bpm, "host tempo clipped at a local preview limit");
+    }
+    head.bpm = 120;
+    head.barStart = juce::nullopt;
+    head.barCount = juce::nullopt;
+    head.beat = -0.25;
+    render(*p, frame);
+    check(std::abs(p->playPosition() - (3.25 + blockSize / samplesPerBeat)) < 1e-8,
+          "looped phrase did not preserve its phase at negative host PPQ");
+
+    p->auditionComposition(true);
+    head.beat = -10 / samplesPerBeat;
+    render(*p, frame);
+    int onset = -1;
+    for (const auto event : frame.midi)
+        if (event.getMessage().isNoteOn() && event.getMessage().getNoteNumber() == 72)
+            onset = event.samplePosition;
+    check(onset == 10, "linear composition started before timeline zero in a preroll block");
+    juce::MemoryBlock session;
+    p->getStateInformation(session);
+    auto recalled = std::make_unique<Processor>();
+    recalled->setStateInformation(session.getData(), int(session.getSize()));
+    recalled->prepareToPlay(rate, blockSize);
+    render(*recalled, frame);
+    render(*recalled, frame);
+    check(recalled->compositionArmed() && !recalled->isPlaying(),
+          "restored DAW arrangement auto-played without transport, or lost the saved source");
+    recalled->setPlayHead(&head);
+    head.beat = 1.25;
+    render(*recalled, frame);
+    check(hasNote(frame.midi, true, 72, 1) && recalled->audibleCompositionSection() == 0,
+          "recalled song played the bank instead of chasing the saved arrangement");
+    recalled->setPlayHead(nullptr);
+    p->setPlayHead(nullptr);
+
+    struct DeviceClock : juce::AudioPlayHead {
+        juce::Optional<PositionInfo> getPosition() const override {
+            PositionInfo pos;
+            pos.setTimeInSamples(1000);
+            pos.setTimeInSeconds(1000 / rate);
+            return pos;
+        }
+    } device;
+    auto standalone = fixture(heldPhrase(81));
+    standalone->setPlayHead(&device);
+    standalone->auditionComposition(false);
+    render(*standalone, frame);
+    check(hasNote(frame.midi, true, 81, 1), "standalone sample clock prevented local audition");
+    standalone->setPlayHead(nullptr);
 }
 
 void testLiveOutputModeCleanup() {
@@ -331,6 +430,7 @@ void testTransitionToIndependentMicrotonal() {
 
 void runCompositionPlaybackTests() {
     testHostSeekStopAndSourceRetention();
+    testTransportDefaultsAndSessionRecall();
     testLiveOutputModeCleanup();
     testLivePerformanceProjection();
     testSysExHasNoRealtimeAllocations();

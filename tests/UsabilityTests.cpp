@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "EditorFormat.h"
 #include <chrono>
 #include <memory>
 #include <stdexcept>
@@ -40,8 +41,58 @@ juce::MouseEvent mouse(PianoRoll& roll, juce::Point<float> point, juce::Point<fl
 } // namespace
 void runUsabilityTests() {
     {
+        auto p = std::make_unique<Processor>();
+        auto source = composer::makeInitialBank()[0];
+        source.notes[3].locked = true;
+        p->setClip(0, source);
+        p->selectClip(0);
+        const auto before = p->bankSnapshot();
+        const auto revision = p->documentRevision();
+        check(p->previewAdjustment(4, 8, composer::PhraseAdjustment::Denser).wasOk() && p->hasDraft(),
+              "directional edit did not create an auditionable preview");
+        check(p->bankSnapshot()[0].count == before[0].count &&
+                  p->displayedClip().count > source.count, "shape preview rewrote the committed bank");
+        p->discardDraft();
+        check(!p->hasDraft() && p->selectedClip().count == source.count, "discard did not restore the original phrase");
+        check(p->previewAdjustment(4, 8, composer::PhraseAdjustment::Denser).wasOk(), "repeat shape preview failed");
+        p->applyDraft();
+        check(p->selectedClip().count > source.count && p->documentRevision() > revision,
+              "keeping a shape preview did not commit the edit");
+        p->undo();
+        check(p->selectedClip().count == source.count, "undo did not restore the source after shaping");
+        parameter(*p, "lockRhythm", 1);
+        check(p->previewAdjustment(0, source.length, composer::PhraseAdjustment::Denser).failed() && !p->hasDraft(),
+              "directional rhythm edit bypassed Keep rhythm");
+        p->setInterfaceLanguage(1);
+        auto editor = std::make_unique<GeneticVSTComposerJUCEAudioProcessorEditor>(*p);
+        auto* density = editor->findChildWithID("character-density");
+        auto* syncopation = editor->findChildWithID("character-syncopation");
+        auto* motion = editor->findChildWithID("character-melodicMotion");
+        auto* energy = editor->findChildWithID("character-arousal");
+        auto* more = dynamic_cast<juce::Button*>(editor->findChildWithID("character-controls"));
+        auto* adjustment = dynamic_cast<juce::ComboBox*>(editor->findChildWithID("phrase-adjustment"));
+        check(adjustment && adjustment->getText() == juce::String::fromUTF8("Gęściej"),
+              "selected phrase adjustment was not translated");
+        adjustment->setSelectedId(4, juce::dontSendNotification);
+        p->setInterfaceLanguage(0);
+        editor->refreshDisplay();
+        check(adjustment->getSelectedId() == 4 && adjustment->getText() == "Less syncopation",
+              "switching language changed or cleared the selected phrase adjustment");
+        check(density && syncopation && motion && energy && more && density->isVisible() &&
+                  syncopation->isVisible() && motion->isVisible() && !energy->isVisible(),
+              "main musical controls are not separated from the macros");
+        more->onClick();
+        check(energy->isVisible() && !density->isVisible(), "expanded controls do not reveal the energy macro");
+    }
+    {
         Processor layout;
-        auto editor = std::make_unique<GeneticVSTComposerJUCEAudioProcessorEditor>(layout);
+        using Editor = GeneticVSTComposerJUCEAudioProcessorEditor;
+        auto editor = std::make_unique<Editor>(layout);
+        check(fittedEditorSize({1024, 2048}, 1.75f) == juce::Point<int>{1000, 763} &&
+                  fittedEditorSize({3440, 720}, 1.75f) == juce::Point<int>{881, 672} &&
+                  fittedEditorSize({3840, 2160}, 1.75f) == juce::Point<int>{2065, 1575} &&
+                  fittedEditorSize({870, 630}, 1.75f) == juce::Point<int>{870, 630},
+              "fit to screen cropped a portrait or ultrawide display, or ignored zoom limits");
         auto find = [&](const juce::String& id) -> juce::Component* {
             for (auto* child : editor->getChildren())
                 if (child->getComponentID() == id)
@@ -49,6 +100,7 @@ void runUsabilityTests() {
             return nullptr;
         };
         for (const auto size : {juce::Point<int>{870, 630}, {1180, 900}, {1600, 1100}}) {
+            editor->showMelodyComposer();
             editor->setSize(size.x, size.y);
             auto* details = find("search-details");
             auto* activity = find("midi-activity");
@@ -64,7 +116,38 @@ void runUsabilityTests() {
                   "interface size action overlaps search settings or the footer");
             check(phrase->getY() - grouping->getBottom() >= 16,
                   "phrase controls leave no room for their label below grouping");
+            for (const auto page : {&Editor::showMelodyComposer, &Editor::showChordComposer,
+                                    &Editor::showCompositionWorkspace, &Editor::showMicrotonalComposer}) {
+                ((*editor).*page)();
+                check(zoom->isVisible() && zoom->getBottom() <= 71 &&
+                          editor->getLocalBounds().contains(editor->getLocalArea(zoom, zoom->getLocalBounds())),
+                      "zoom is hidden or outside the shared header");
+                for (auto* neighbour : editor->getChildren())
+                    if (neighbour != zoom && neighbour->isVisible() && dynamic_cast<juce::Button*>(neighbour))
+                        check(!zoom->getBounds().intersects(neighbour->getBounds()),
+                              "zoom overlaps another action");
+            }
         }
+        layout.prepareToPlay(48000, 128);
+        microtonal::Clip clip;
+        clip.count = 1;
+        clip.notes[0] = {0, 1, 2, 90};
+        layout.setMicrotonalClip(clip);
+        layout.startMicrotonalAudition();
+        juce::AudioBuffer<float> audio(2, 128);
+        juce::MidiBuffer midi;
+        layout.processBlock(audio, midi);
+        midi.clear();
+        layout.processBlock(audio, midi);
+        check(layout.isPlaying(), "microtonal zoom transport fixture did not start");
+        const auto revision = layout.microtonalRevision();
+        const auto before = layout.playPosition();
+        editor->setInterfaceZoom(0.75f);
+        midi.clear();
+        layout.processBlock(audio, midi);
+        check(editor->getWidth() < 1600 && layout.isMicrotonalMode() && layout.isPlaying() &&
+                  layout.playPosition() > before && layout.microtonalRevision() == revision,
+              "zoom interrupted the phrase or changed the edited workspace");
     }
     {
         Processor scoped;
@@ -351,4 +434,47 @@ void runUsabilityTests() {
     plain.deleteFile();
     varied.deleteFile();
     parameter(*p, "humanize", 0);
+}
+
+void renderMusicalControlPreviews(const juce::File& directory) {
+    check(directory.createDirectory().wasOk(), "control preview directory");
+    auto p = std::make_unique<Processor>();
+    p->setInterfaceLanguage(1);
+    auto editor = std::make_unique<GeneticVSTComposerJUCEAudioProcessorEditor>(*p);
+    const auto snapshot = [&](const char* name, int w, int h) {
+        editor->setSize(w, h);
+        editor->refreshDisplay();
+        const auto picture = editor->createComponentSnapshot(editor->getLocalBounds(), true);
+        juce::FileOutputStream output(directory.getChildFile(name));
+        check(output.openedOk() && output.setPosition(0) && output.truncate().wasOk() &&
+                  juce::PNGImageFormat().writeImageToStream(picture, output), "control snapshot");
+    };
+    snapshot("controls-pl.png", 1180, 900);
+    snapshot("controls-pl-compact.png", 870, 630);
+    auto* more = dynamic_cast<juce::Button*>(editor->findChildWithID("character-controls"));
+    check(more && bool(more->onClick), "expanded control action missing");
+    more->onClick();
+    snapshot("controls-more-pl.png", 1180, 900);
+    more->onClick();
+    check(p->previewAdjustment(0, p->selectedClip().length, composer::PhraseAdjustment::Denser).wasOk(), "shape snapshot setup");
+    snapshot("controls-preview-pl.png", 1180, 900);
+    p->discardDraft();
+    auto s = p->microtonalSnapshot().settings;
+    s.tuning.divisions = 19;
+    std::string error;
+    check(microtonal::setDegreePalette(s, "0 3 6 8 11 14 17", error) && p->setMicrotonalSettings(s).wasOk(),
+          "micro palette snapshot setup");
+    microtonal::Clip c;
+    c.tuning = s.tuning;
+    c.count = 16;
+    for (int i = 0; i < c.count; ++i)
+        c.notes[size_t(i)] = {double(i), .75, s.palette[size_t(i % 7)] + (i / 7 % 2) * 19, 90, false};
+    p->setMicrotonalClip(c);
+    editor->showMicrotonalComposer();
+    snapshot("controls-microtonal-pl.png", 1180, 900);
+    snapshot("controls-microtonal-pl-compact.png", 870, 630);
+    p->setInterfaceLanguage(0);
+    editor->showMelodyComposer();
+    snapshot("controls-en.png", 1180, 900);
+    snapshot("controls-en-compact.png", 870, 630);
 }

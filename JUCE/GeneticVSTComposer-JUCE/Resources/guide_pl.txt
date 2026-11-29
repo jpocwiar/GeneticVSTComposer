@@ -11,7 +11,7 @@ PIERWSZA FRAZA
 
 Phrase type: Riff ½ bar, Riff 1 bar i Riff 2 bars powtarzają komórkę długości pół taktu, taktu albo dwóch taktów; Motif buduje powracający temat, a Melody rozwija całą frazę. Fraza może zaczynać się po krótkiej pauzie, jak riff wchodzący na „i”. Velocity nowych nut wynika z metrum: początek taktu i pozostałe mocne części brzmią głośniej niż nuty pomiędzy nimi.
 
-Diversity: różnorodność wysokości i interwałów. Ruch melodii: zmiany kierunku i rejestru; parametr automatyzacji nadal nazywa się Dynamics. Jazziness: swoboda chromatyczna. Valence: jaśniejsze współbrzmienia i kierunek melodii. Arousal: energia rytmu i rejestru. Weirdness: zaskakujące akcenty i skoki. Pause Amount: pauzy. Density: liczba nut, dodatkowo modulowana przez Arousal. To preferencje funkcji oceny; nazwy pochodzą z pierwotnej wtyczki, a nowy silnik nie odtwarza dawnych wag 1:1.
+Charakter: Gęstość ustala aktywność nutową, Pauzy udział ciszy, Synkopowanie preferencję słabszych części metrum, Ruch melodii wielkość interwałów, a Napięcie swobodę harmoniczną. Zakres zmian dotyczy ewolucji wybranej frazy. Więcej ustawień pokazuje odmiany wysokości i rytmu oraz makra energii, zaskoczenia i kierunku/rejestru. Parametry charakteru dotyczą następnego generowania; Swing, Gate i Humanizacja zmieniają odsłuch i eksport. Nowy Ruch melodii ma osobny parametr; Dynamics steruje zróżnicowaniem długości nut. Dotychczasowe identyfikatory i zakresy automatyzacji są zachowane.
 
 Panel MIDI u góry pokazuje rzeczywiste zdarzenia nutowe; OUT mierzy dźwięk wewnętrznego instrumentu. Podświetlenia klawiatury reagują na nuty wysyłane przez wtyczkę. Motion w dolnym pasku ogranicza animacje, zachowując wskazania transportu i poziomu.
 
@@ -25,6 +25,8 @@ Przeciągnij po górnej linijce z numerami taktów, aby wybrać zakres czasu. Zi
 Zaznaczenie automatycznie wyznacza pętlę odsłuchu. Naciśnij Play: odtwarzane będą tylko nuty zaczynające się w zaznaczeniu; wybrzmiewanie jest ucinane na jego końcu. Zmiana zaznaczenia aktualizuje pętlę. Kliknij dwukrotnie linijkę albo wybierz Cała fraza pod piano rollem, aby wrócić do całości.
 
 Główny przycisk Rozwiń wybrany zmienia się po zaznaczeniu w Optymalizuj fragment. Uruchamia wyszukiwanie genetyczne tylko dla zaznaczonego fragmentu bieżącego wariantu, z aktualnymi ustawieniami ewolucji i harmonii. Co pętlę respektuje ten sam zakres. Reszta melodii, zablokowane nuty i inne warianty pozostają bez zmian. Wynik można cofnąć przez Undo.
+
+Odsłuchaj zmianę: wybierz Gęściej, Rzadziej, Więcej/Mniej synkop albo Większy/Mniejszy ruch melodii. Zmiana dotyczy zaznaczenia lub całej frazy i jest powtarzalna. Play odtwarza podgląd; Zachowaj podgląd zatwierdza go jako jeden krok Undo, Odrzuć wraca do źródła. Niezaakceptowany podgląd nie zapisuje się w projekcie. Zachowaj rytm blokuje zmiany czasu, a zablokowane nuty i nuty poza zakresem są chronione. Gdy siatka lub blokady uniemożliwiają zmianę, pojawia się informacja.
 
 Simplify: przerzedź wybrany fragment.
 More movement: zwiększ ruch melodii w zaznaczeniu.
@@ -119,7 +121,7 @@ Najprostszy sposób pracy: odsłuchaj frazę przez Internal sound, a następnie 
 
 Follow DAW wiąże start, stop, pozycję i tempo odtwarzania z transportem hosta. Play automatycznie wyłącza Follow DAW i włącza Internal sound do niezależnego odsłuchu. Wyłącz Follow DAW także do wyzwalania wariantów nutami MIDI. Gdy używasz innego instrumentu do odsłuchu wyjścia MIDI, wyłącz Internal sound, aby uniknąć podwójnego dźwięku. Dostępność routingu MIDI zależy od formatu wtyczki i konfiguracji hosta.
 
-MIDI 48–59: przytrzymaj, aby wyzwolić warianty 1–12.
+W konwencjonalnym banku melodii przytrzymaj nutę MIDI z zakresu 48–59, aby zagrać jeden z wariantów 1–12.
 MIDI 60–127: transpozycja; 60 oznacza oryginalną wysokość. Nazwy oktaw mogą różnić się w DAW.
 
 Spacja: Play / Stop (Play włącza brzmienie wewnętrzne i wyłącza Follow DAW).
@@ -146,6 +148,20 @@ Pitch bend (mono): kanał 1, dla jednogłosowej melodii. Ustaw w syntezatorze od
 MPE: każda nuta na osobnym kanale 2–16, zakres ±48. Instrument odbierający musi obsługiwać MPE.
 
 Export i Drag MIDI zapisują odpowiednie komunikaty stroju. Odsłuch wewnętrzny nie wymaga konfiguracji MIDI. Akordy pozostają w 12-TET i mają osobną warstwę dźwięku, więc mikrotonowy pitch bend melodii ich nie odstraja. Na karcie Melody włącz With chords, żeby odsłuchać obie warstwy.
+
+MELODIA I AKORDY W INNYM STROJU
+
+Otwórz Mikrotonowe albo wybierz Komponuj w EDO lub proporcjach w panelu Strój / MIDI. W menu Strój / punkt wyjścia wybierz 19-EDO / siedem stopni skali. Reguła Stopnie skali prowadzi melodię po sąsiednich dźwiękach palety i buduje akordy co drugi stopień. Na karcie Akordy wybierz Nowe akordy + melodia, a potem Graj razem. Żeby usłyszeć inny rodzaj harmonii, wybierz 4:5:6:7 i wygeneruj kolejną parę. Szereg harmoniczny szuka wspólnego tonu podstawowego i jego alikwotów.
+
+Strój, stopnie i regułę możesz zmieniać oddzielnie. W EDO wybierz pięć lub siedem stopni z kolejnych kwint. Możesz też wpisać własne stopnie w polu Używane stopnie, np. 0 3 6 8 11 14 17 w 19-EDO, i kliknąć Użyj stopni. Puste pole udostępnia cały strój. Te ustawienia dotyczą następnej generacji. Aby zagrać znany motyw w wybranym stroju, wybierz jego wariant na głównej karcie Melodia. W Mikrotonowych kliknij Kopiuj melodię do wariantu. Kopia zachowuje początki, długości, akcenty i blokady. Wysokości trafiają na najbliższe dostępne stopnie w wybranym rejestrze. Użyj Cofnij, żeby odzyskać poprzednią zawartość miejsca.
+
+Otwórz kartę Na żywo z dwunastoma padami. Graj melodię uruchamia wybrany wariant, a Graj akordy odtwarza wspólną sekwencję akordów. Wybierz Graj razem, a potem inny pad, żeby usłyszeć nową melodię nad tymi samymi akordami. Gdy grasz same akordy, pady są nieaktywne. Podczas odsłuchu możesz przechodzić między kartami Na żywo, Melodia i Akordy. Ponowne kliknięcie aktywnego przycisku odtwarzania zatrzymuje odsłuch. Przy włączonej synchronizacji następny start DAW wznawia odtwarzanie.
+
+Kliknij pad albo użyj klawiszy 1–9, 0, -, =, gdy klawiatura obsługuje okno wtyczki. Aby grać z kontrolera, skieruj jego MIDI do wtyczki i włącz Pady MIDI 48–59 na karcie Na żywo. Nuta MIDI 48 wybiera pierwszy wariant, a 59 ostatni. Ta funkcja jest domyślnie wyłączona. Na zatrzymanym transporcie wybierz padem wariant, a potem włącz odsłuch lub uruchom DAW. Pad możesz puścić od razu po wybraniu frazy. Po zatrzymaniu samych akordów pad przygotowuje melodię do przycisków Graj melodię i Graj razem. Start w DAW wznawia ostatnio wybraną partię.
+
+Włącz Zmiana co pętlę, żeby przygotować wejście kolejnego wariantu. Na padach widać, który wariant gra i który wejdzie na końcu pętli. Pasek na grającym padzie pokazuje, jak blisko jest koniec bieżącej pętli. Wskaż inny, żeby zmienić wybór, albo grający, żeby go anulować. Wyłącz Zmiana co pętlę, jeśli chcesz przełączać natychmiast. Jeśli wskażesz puste miejsce lub melodię niezgodną z grającymi akordami, bieżąca fraza gra dalej, a wcześniej wybrany poprawny wariant nadal czeka na wejście. Jeśli stroje się różnią, na karcie Akordy wybierz Melodia do akordów, aby wygenerować zgodne warianty.
+
+W trakcie generacji możesz zmienić wariant, przypiąć frazę do zachowania albo wyregulować Swing i Gate. Generator pracuje dalej i przy zapisie uwzględnia aktualne przypięcia. Zmiana stroju lub palety stopni anuluje wyszukiwanie według poprzednich ustawień.
 
 ## 10. Algorytm genetyczny
 ALGORYTM GENETYCZNY, METRUM I PROGRESJE
@@ -204,9 +220,9 @@ SEKCJE
 
 Utwórz sekcje z pomysłu tworzy temat, rozwinięcie, kontrast i powrót z osobnymi melodiami, harmonią i dokładnymi głosami akordów. Kliknij kartę sekcji, nadaj nazwę i ustaw liczbę taktów. Wydłużenie powtarza obecny materiał, a skrócenie przycina koniec. Długość uszkadzająca zablokowaną nutę jest odrzucana. Wcześniej i Później przestawiają części bez utraty zawartości. + Sekcja dodaje bieżący pomysł z banku Melody; Usuń kasuje wybraną część. Zmiany można cofnąć.
 
-Energia i Kontrast prowadzą następne rozwinięcie sekcji. Wpisz akord:uderzenia, np. Cm:4 Fm:4 G7:4 Cm:4, i wybierz Zastosuj akordy. Harmonia powtarza się lub przycina do długości sekcji. Rozwiń sekcję dopasowuje do niej melodię. Puste pole akordów usuwa harmonię sekcji. Włącz Edytuj nuty, aby edytować piano roll; Shift-click albo L blokuje nutę.
+Energia steruje aktywnością nutową i siłą akcentów przy następnym rozwinięciu sekcji; 50% jest neutralne. Kontrast ustala odejście wysokości od źródła, a powyżej 50% także zmianę rytmu. Przy Energii 50% i Kontraście 0% źródło zostaje zachowane przed osobnym dopasowaniem do harmonii. Zachowaj rytm chroni czasy, a blokady i początek zachowanego motywu pozostają dokładne. Wpisz akord:uderzenia, np. Cm:4 Fm:4 G7:4 Cm:4, i wybierz Zastosuj akordy. Harmonia powtarza się lub przycina do długości sekcji. Rozwiń sekcję dopasowuje do niej melodię. Puste pole akordów usuwa harmonię sekcji. Włącz Edytuj nuty, aby edytować piano roll; Shift-click albo L blokuje nutę.
 
-Graj sekcję zapętla wybraną część. Graj całość odtwarza kompozycję jeden raz. Spacja w Sekcjach uruchamia/zatrzymuje całą kompozycję; Stop, główne Stop all i Esc zwalniają odtwarzanie. Eksportuj kompozycję zapisuje osobne ścieżki MIDI melodii i akordów z nazwami sekcji. Przeciągnięcie piano rolla eksportuje tylko widoczną melodię sekcji od czasu zero.
+Nowa instancja ma włączone Podążaj za DAW i metrum hosta. Ręczne wybranie metrum odłącza je od metrum DAW. Tempo i transport mogą nadal podążać za projektem. Graj sekcję zapętla wybraną część. Graj całość wybiera całą formę na osi utworu, od początku projektu. Przy zatrzymanym transporcie wybierz źródło i naciśnij Play w DAW. Przewinięcie przenosi odsłuch w odpowiednie miejsce, także w środek trwającej nuty. Po zapisaniu projektu w DAW wybrana forma lub sekcja może ponownie podążać za transportem. Bez transportu hosta dostępny jest odsłuch lokalny. Spacja w Sekcjach wybiera lub zatrzymuje całość. Eksportuj kompozycję zapisuje osobne ścieżki MIDI melodii i akordów z nazwami sekcji.
 
 Kompozycja może mieć osiem sekcji. Każda mieści do 512 nut, 128 ćwierćnutowych uderzeń i 64 zdarzeń akordowych. Odsłuch i eksport zachowują wszystkie sekcje bez spłaszczania ich do pojedynczego klipu 512 nut. Nuty, harmonia, kolejność i ustawienia zapisują się w projekcie.
 
@@ -217,4 +233,4 @@ W Kontekst / AI zaimportuj osobne referencje MIDI perkusji oraz basu. Wpływ kon
 Eksperymentalne lokalne AI wymaga osobno przygotowanego środowiska. Jednorazowo uruchom scripts/setup-ai-midi.sh z repozytorium, a potem wybierz interpreter Python przez Środowisko AI. Generuj pomysły AI tworzy propozycję MIDI i rozwija ją natywnym silnikiem. Anuluj zatrzymuje żądanie; błąd zachowuje poprzedni bank. Ścieżka interpretera odczytana z projektu jest tylko podpowiedzią w oknie wyboru i nie uruchamia automatycznie tego pliku. W razie potrzeby wybierz przygotowane środowisko albo skorzystaj z domyślnej lokalnej instalacji. Pełna instrukcja jest w docs/AI_MIDI.md. Zwykłe generowanie i odsłuch nie potrzebują połączenia z internetem.
 
 ## Rozmiar interfejsu
-Przycisk UI pod kontrolkami charakteru udostępnia dopasowanie do ekranu i skalowanie napisów. Wybór jest zapamiętywany lokalnie. Dźwięk wewnętrzny może być wyłączony, gdy melodia i Chord MIDI sterują instrumentami zewnętrznymi; akordy używają kanału 16 i pozostają niedostępne przy MPE na kanałach 2–16.
+Przycisk UI obok wyboru języka pozwala powiększyć widok lub dopasować go do ekranu w każdym obszarze, również podczas odtwarzania. Wybór jest zapamiętywany lokalnie. Dźwięk wewnętrzny może być wyłączony, gdy melodia i Chord MIDI sterują instrumentami zewnętrznymi; akordy używają kanału 16 i pozostają niedostępne przy MPE na kanałach 2–16.

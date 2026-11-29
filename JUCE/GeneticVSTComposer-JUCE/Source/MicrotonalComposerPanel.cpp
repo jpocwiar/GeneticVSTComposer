@@ -1,10 +1,17 @@
 #include "MicrotonalComposerPanel.h"
 #include "ComposerTheme.h"
 #include "EditorFormat.h"
+#include "InterfaceText.h"
+#include "MicrotonalVariationPad.h"
 #include "PluginEditor.h"
 #include <cmath>
 
 using namespace palette;
+
+namespace {
+constexpr int customEdo = 101, customRatios = 102;
+constexpr int diatonic19 = 201, overtone31 = 202, justDiatonic = 203, harmonicSeventh = 204;
+}
 
 struct MicrotonalComposerPanel::Impl {
     MicrotonalComposerPanel& owner;
@@ -12,31 +19,39 @@ struct MicrotonalComposerPanel::Impl {
     microtonal::Settings settings;
     microtonal::Clip clip;
     GeneticVSTComposerJUCEAudioProcessor::MicrotonalWorkspace workspace;
-    bool chordPage = false;
+    enum class View { melody, chords, live };
+    View view = View::melody;
+    bool chordPage() const { return view == View::chords; }
+    bool livePage() const { return view == View::live; }
     int controlsPage = 0;
-    juce::ComboBox system, output;
+    juce::ComboBox system, grammar, palettePreset, output;
     juce::ComboBox bars, meter, grid, grouping, phrase, mode, chordLength, chordRhythm, chordShape, voicing;
     juce::TextEditor ratios;
+    juce::TextEditor degreePalette;
+    juce::TextButton applyDegrees, advancedTab, copyMelody;
     juce::Slider divisions, base, octaves, beats, density, consonance, diversity, movement, mutation,
         population, generations, tempo;
     juce::Slider dynamics, syncopation, space, arousal, weirdness, swing, gate, humanize, crossover,
         originality, colour, brightness, chordVoices;
-    juce::ToggleButton monitor, follow;
+    juce::ToggleButton monitor, follow, switchAtLoop, midiPads;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> switchAttachment;
     juce::ToggleButton keepRhythm, editNotes, resolve, hostMeter, eachLoop;
     juce::TextButton generate, evolve, applyRatios, exportFile;
-    juce::TextButton melodyTab, chordsTab, characterTab, rhythmTab, searchTab, undo, redo;
+    juce::TextButton melodyTab, chordsTab, liveTab, characterTab, rhythmTab, searchTab, undo, redo;
     juce::TextButton newChords, fromChords, newPair, revoice, exportPair;
-    std::array<juce::TextButton, microtonal::slotCount> variants;
-    TransportButton play;
-    TransportButton together;
+    std::array<MicrotonalVariationPad, microtonal::slotCount> variants;
+    TransportButton play, soloChords, together;
     MidiDragButton drag;
-    juce::Label title, subtitle, info, stats, feedback;
+    juce::Label title, subtitle, info, stats, feedback, variantStatus, hostTempo, pairHint;
+    juce::Result pairAvailability = juce::Result::ok();
+    bool emptyBank = true;
     std::unique_ptr<juce::FileChooser> chooser;
     std::vector<juce::File> temporaryFiles;
     bool updating = false;
     int language = -1;
     int controlsLanguage = -1;
     uint64_t revision = 0;
+    int shownAudible = -2, shownQueued = -2, shownSource = -2;
 
     juce::String tr(const char* en, const char* pl) const {
         return juce::String::fromUTF8(processor.interfaceLanguageIndex() == 1 ? pl : en);
@@ -55,10 +70,10 @@ struct MicrotonalComposerPanel::Impl {
                 result = std::max(result, impl.clip.notes[size_t(i)].degree);
             return result + 1;
         }
-        juce::Rectangle<float> noteBounds(int index) const {
+        juce::Rectangle<float> noteBounds(int index, int highest) const {
             const auto area = plot();
             const auto& n = impl.clip.notes[size_t(index)];
-            const float lane = area.getHeight() / (top() + 1);
+            const float lane = area.getHeight() / (highest + 1);
             return {area.getX() + float(n.start / impl.clip.length) * area.getWidth(),
                     area.getBottom() - (n.degree + 1) * lane,
                     std::max(3.0f, float(n.duration / impl.clip.length) * area.getWidth()),
@@ -68,10 +83,11 @@ struct MicrotonalComposerPanel::Impl {
             g.setColour(panel);
             g.fillRoundedRectangle(getLocalBounds().toFloat(), 8);
             const auto area = plot();
-            const float lane = area.getHeight() / (top() + 1);
+            const int highest = top();
+            const float lane = area.getHeight() / (highest + 1);
             const int stride = std::max(1, int(std::ceil(12.0f / lane)));
             g.setFont(font(10));
-            for (int d = 0; d <= top(); ++d) {
+            for (int d = 0; d <= highest; ++d) {
                 const float y = area.getBottom() - (d + 1) * lane;
                 const bool octave = d % impl.clip.tuning.divisions == 0;
                 g.setColour(octave ? violet.withAlpha(0.22f) : line.withAlpha(0.35f));
@@ -111,21 +127,28 @@ struct MicrotonalComposerPanel::Impl {
                 g.setColour(impl.clip.notes[size_t(i)].locked ? gold
                             : i == selected                   ? accent
                                                               : violet.withAlpha(0.8f));
-                g.fillRoundedRectangle(noteBounds(i), 2);
+                g.fillRoundedRectangle(noteBounds(i, highest), 2);
             }
-            if (impl.processor.isMicrotonalMode() && impl.processor.isPlaying()) {
-                const float x =
-                    area.getX() + float(impl.processor.playPosition() / impl.clip.length) * area.getWidth();
+            const int source = impl.processor.microtonalPlaybackSource();
+            const bool hearingClip =
+                impl.chordPage()
+                    ? source != 0
+                    : source != 1 && impl.processor.audibleMicrotonalVariation() == impl.workspace.selected;
+            if (hearingClip && impl.processor.isMicrotonalMode() && impl.processor.isPlaying() &&
+                impl.clip.count) {
+                const double phase = std::fmod(impl.processor.playPosition(), impl.clip.length);
+                const float x = area.getX() + float(phase / impl.clip.length) * area.getWidth();
                 g.setColour(teal);
                 g.drawVerticalLine(int(x), area.getY(), area.getBottom());
             }
         }
         void mouseDown(const juce::MouseEvent& e) override {
+            const int highest = top();
             for (int i = 0; i < impl.clip.count; ++i)
-                if (noteBounds(i).expanded(1, 3).contains(e.position)) {
+                if (noteBounds(i, highest).expanded(1, 3).contains(e.position)) {
                     selected = i;
                     impl.describeNote();
-                    if (!impl.chordPage && e.mods.isShiftDown()) {
+                    if (!impl.chordPage() && e.mods.isShiftDown()) {
                         impl.clip.notes[size_t(i)].locked = !impl.clip.notes[size_t(i)].locked;
                         impl.processor.setMicrotonalClip(impl.clip);
                     }
@@ -134,7 +157,7 @@ struct MicrotonalComposerPanel::Impl {
                 }
         }
         void mouseDoubleClick(const juce::MouseEvent& e) override {
-            if (impl.chordPage || !impl.editNotes.getToggleState())
+            if (impl.chordPage() || !impl.editNotes.getToggleState())
                 return;
             auto next = impl.clip;
             const auto area = plot();
@@ -143,11 +166,12 @@ struct MicrotonalComposerPanel::Impl {
             const double start =
                 std::floor((e.position.x - area.getX()) / area.getWidth() * next.length / next.grid) *
                 next.grid;
+            const int highest = top();
             const int degree =
-                std::clamp(int((area.getBottom() - e.position.y) / area.getHeight() * (top() + 1)), 0,
+                std::clamp(int((area.getBottom() - e.position.y) / area.getHeight() * (highest + 1)), 0,
                            next.tuning.divisions * 3);
             for (int i = 0; i < next.count; ++i)
-                if (noteBounds(i).expanded(1, 2).contains(e.position)) {
+                if (noteBounds(i, highest).expanded(1, 2).contains(e.position)) {
                     if (next.notes[size_t(i)].locked)
                         return;
                     for (int j = i; j + 1 < next.count; ++j)
@@ -175,12 +199,30 @@ struct MicrotonalComposerPanel::Impl {
         add(s, id);
         s.setRange(low, high, step);
         s.setSliderStyle(juce::Slider::LinearHorizontal);
+        if (low >= 0 && high <= 1) {
+            s.textFromValueFunction = [](double value) { return juce::String(int(std::lround(value * 100))) + "%"; };
+            s.valueFromTextFunction = [](const juce::String& value) { return value.getDoubleValue() / 100.0; };
+        }
         s.setTextBoxStyle(juce::Slider::TextBoxRight, false, 72, 22);
         s.onValueChange = [this] { commit(); };
     }
     explicit Impl(MicrotonalComposerPanel& o, GeneticVSTComposerJUCEAudioProcessor& p)
         : owner(o), processor(p) {
         add(system, "microtonalSystem");
+        add(grammar, "microtonalGrammar");
+        add(palettePreset, "microtonalPalettePreset");
+        add(copyMelody, "microtonalCopyMelody");
+        add(switchAtLoop, "microtonalSwitchAtLoop");
+        add(midiPads, "microtonalMidiPads");
+        midiPads.onClick = [this] {
+            commitSetting(&microtonal::Settings::midiPads, midiPads.getToggleState());
+            sync();
+        };
+        add(liveTab, "microtonalLiveTab");
+        add(soloChords, "microtonalLiveChords");
+        soloChords.onClick = [this] { toggleSource(1); };
+        switchAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+            processor.parameters, "quantiseSwitch", switchAtLoop);
         add(output, "microtonalOutputMode");
         add(ratios, "microtonalRatios");
         add(applyRatios, "applyMicrotonalRatios");
@@ -196,7 +238,8 @@ struct MicrotonalComposerPanel::Impl {
                  &bars,        &meter,      &grid,       &grouping,     &phrase,    &mode,      &chordLength,
                  &chordRhythm, &chordShape, &voicing,    &keepRhythm,   &editNotes, &resolve,   &hostMeter,
                  &eachLoop,    &melodyTab,  &chordsTab,  &characterTab, &rhythmTab, &searchTab, &undo,
-                 &redo,        &newChords,  &fromChords, &newPair,      &revoice,   &together,  &exportPair})
+                 &redo,        &newChords,  &fromChords, &newPair,      &revoice,   &together,  &exportPair,
+                 &degreePalette, &applyDegrees, &advancedTab})
             owner.addAndMakeVisible(component);
         bars.setComponentID("microtonalBars");
         meter.setComponentID("microtonalMeter");
@@ -208,7 +251,11 @@ struct MicrotonalComposerPanel::Impl {
         editNotes.setComponentID("microtonalEditNotes");
         hostMeter.setComponentID("microtonalHostMeter");
         eachLoop.setComponentID("microtonalEachLoop");
+        degreePalette.setComponentID("microtonalDegreePalette");
+        applyDegrees.setComponentID("microtonalApplyDegrees");
+        advancedTab.setComponentID("microtonalAdvanced");
         chordsTab.setComponentID("microtonalChordsTab");
+        rhythmTab.setComponentID("microtonalRhythmTab");
         melodyTab.setComponentID("microtonalMelodyTab");
         newChords.setComponentID("generateMicrotonalChords");
         fromChords.setComponentID("microtonalMelodyFromChords");
@@ -222,17 +269,33 @@ struct MicrotonalComposerPanel::Impl {
         together.setComponentID("microtonalPlayTogether");
         undo.setComponentID("microtonalUndo");
         redo.setComponentID("microtonalRedo");
-        for (auto* l : {&title, &subtitle, &info, &stats, &feedback}) {
+        for (auto* l : {&title, &subtitle, &info, &stats, &feedback, &variantStatus, &hostTempo, &pairHint}) {
             owner.addAndMakeVisible(*l);
             l->setColour(juce::Label::textColourId, muted);
             l->setFont(font(12));
         }
         title.setColour(juce::Label::textColourId, text);
+        variantStatus.setComponentID("microtonalLiveStatus");
+        feedback.setComponentID("microtonalFeedback");
+        pairHint.setComponentID("microtonalPairHint");
+        hostTempo.setComponentID("microtonalHostTempo");
+        hostTempo.setJustificationType(juce::Justification::centredRight);
         title.setFont(font(23, true));
         feedback.setFont(font(11));
         ratios.setMultiLine(false);
         ratios.setText("1/1 9/8 7/6 5/4 4/3 3/2 7/4");
         ratios.onReturnKey = [this] { apply(); };
+        degreePalette.onReturnKey = [this] { commitDegrees(); };
+        applyDegrees.onClick = [this] { commitDegrees(); };
+        copyMelody.onClick = [this] {
+            const auto result = processor.copyMelodyToMicrotonal();
+            feedback.setText(
+                result.failed()
+                    ? interfaceText(result.getErrorMessage(), processor.interfaceLanguageIndex())
+                    : tr("Melody copied in this tuning.", "Skopiowano melodię w wybranym stroju."),
+                juce::dontSendNotification);
+            sync();
+        };
         slider(divisions, "microtonalDivisions", 2, 72, 1);
         // Keep exact saved frequencies when another control commits the form. The displayed
         // three decimals must not quantize the underlying base or turn Evolve into a new search.
@@ -255,6 +318,10 @@ struct MicrotonalComposerPanel::Impl {
         slider(swing, "microtonalSwing", 0, 0.75, 0.01);
         slider(gate, "microtonalGate", 0.1, 1, 0.01);
         slider(humanize, "microtonalHumanize", 0, 1, 0.01);
+        tempo.onValueChange = [this] { commitSetting(&microtonal::Settings::tempo, tempo.getValue()); };
+        swing.onValueChange = [this] { commitSetting(&microtonal::Settings::swing, swing.getValue()); };
+        gate.onValueChange = [this] { commitSetting(&microtonal::Settings::gate, gate.getValue()); };
+        humanize.onValueChange = [this] { commitSetting(&microtonal::Settings::humanize, humanize.getValue()); };
         slider(crossover, "microtonalCrossover", 0, 1, 0.01);
         slider(originality, "microtonalChordOriginality", 0, 1, 0.01);
         slider(colour, "microtonalChordColour", 0, 1, 0.01);
@@ -275,6 +342,7 @@ struct MicrotonalComposerPanel::Impl {
             }
             settings.numerator = signature.numerator;
             settings.denominator = signature.denominator;
+            settings.hostMeter = false;
             settings.groupCount = 0;
             settings.groupUnit = signature.denominator;
             commit(false);
@@ -299,8 +367,8 @@ struct MicrotonalComposerPanel::Impl {
             box->onChange = [this] { commitChords(); };
         resolve.onClick = [this] { commitChords(); };
         keepRhythm.onClick = [this] { commit(); };
-        hostMeter.onClick = [this] { commit(); };
-        eachLoop.onClick = [this] { commit(); };
+        hostMeter.onClick = [this] { commitSetting(&microtonal::Settings::hostMeter, hostMeter.getToggleState()); };
+        eachLoop.onClick = [this] { commitSetting(&microtonal::Settings::evolveEachLoop, eachLoop.getToggleState()); };
         editNotes.setTooltip(
             tr("Shift-click to lock a note. With editing on, double-click to add or remove an unlocked note.",
                "Shift+klik blokuje dźwięk. Przy włączonej edycji podwójny klik dodaje lub usuwa odblokowany "
@@ -313,18 +381,9 @@ struct MicrotonalComposerPanel::Impl {
             processor.redoMicrotonal();
             sync();
         };
-        melodyTab.onClick = [this] {
-            chordPage = false;
-            processor.stopMicrotonalAudition();
-            sync();
-            owner.resized();
-        };
-        chordsTab.onClick = [this] {
-            chordPage = true;
-            processor.stopMicrotonalAudition();
-            sync();
-            owner.resized();
-        };
+        melodyTab.onClick = [this] { showView(View::melody); };
+        chordsTab.onClick = [this] { showView(View::chords); };
+        liveTab.onClick = [this] { showView(View::live); };
         characterTab.onClick = [this] {
             controlsPage = 0;
             visibility();
@@ -337,6 +396,11 @@ struct MicrotonalComposerPanel::Impl {
         };
         searchTab.onClick = [this] {
             controlsPage = 2;
+            visibility();
+            owner.resized();
+        };
+        advancedTab.onClick = [this] {
+            controlsPage = 3;
             visibility();
             owner.resized();
         };
@@ -359,14 +423,14 @@ struct MicrotonalComposerPanel::Impl {
             if (result.failed())
                 feedback.setText(result.getErrorMessage(), juce::dontSendNotification);
         };
-        together.onClick = [this] { processor.startMicrotonalAudition(2); };
+        together.onClick = [this] { toggleSource(2); };
         for (int i = 0; i < microtonal::slotCount; ++i) {
             add(variants[size_t(i)], ("microtonalVariation" + juce::String(i)).toRawUTF8());
             variants[size_t(i)].onClick = [this, i] {
                 if (juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown())
                     processor.pinMicrotonalVariation(i);
                 else
-                    processor.selectMicrotonalVariation(i);
+                    selectSlot(i);
                 sync();
             };
         }
@@ -377,21 +441,64 @@ struct MicrotonalComposerPanel::Impl {
             if (updating)
                 return;
             const int id = system.getSelectedId();
-            if (id >= 2 && id <= 72) {
+            const auto previousTuning = settings.tuning;
+            if (previousTuning.rational && id != customRatios)
+                ratios.setText(juce::String(microtonal::ratioText(previousTuning)), false);
+            if (id == diatonic19 || id == overtone31) {
+                settings.tuning.rational = false;
+                settings.tuning.divisions = id == diatonic19 ? 19 : 31;
+                settings.grammar = id == diatonic19 ? microtonal::PitchGrammar::scaleSteps
+                                                    : microtonal::PitchGrammar::harmonicSeries;
+                settings.paletteCount = 0;
+                std::string error;
+                if (id == diatonic19)
+                    microtonal::setGeneratedPalette(settings, 7, error);
+            } else if (id == justDiatonic || id == harmonicSeventh) {
+                ratios.setText(id == justDiatonic ? "1/1 9/8 5/4 4/3 3/2 5/3 15/8" : "1/1 5/4 3/2 7/4");
+                settings.paletteCount = 0;
+                settings.grammar = id == justDiatonic ? microtonal::PitchGrammar::scaleSteps
+                                                      : microtonal::PitchGrammar::harmonicSeries;
+                apply();
+                return;
+            } else if (id >= 2 && id <= 72) {
                 settings.tuning.rational = false;
                 settings.tuning.divisions = id;
-            } else if (id == 101) {
+            } else if (id == customEdo) {
                 settings.tuning.rational = false;
-            } else if (id == 102) {
+            } else if (id == customRatios) {
                 apply();
                 return;
             }
+            if (id != diatonic19 && !microtonal::sameTuning(previousTuning, settings.tuning))
+                settings.paletteCount = 0;
             commit(false);
             sync();
         };
-        output.onChange = [this] { commit(); };
-        monitor.onClick = [this] { commit(); };
-        follow.onClick = [this] { commit(); };
+        grammar.onChange = [this] {
+            if (!updating) {
+                settings.grammar = static_cast<microtonal::PitchGrammar>(grammar.getSelectedId() - 1);
+                commit(false);
+                sync();
+            }
+        };
+        palettePreset.onChange = [this] {
+            if (updating)
+                return;
+            const int id = palettePreset.getSelectedId();
+            std::string error;
+            if (id == 1)
+                settings.paletteCount = 0;
+            else if (!microtonal::setGeneratedPalette(settings, id, error))
+                return;
+            commit(false);
+            sync();
+        };
+        output.onChange = [this] {
+            if (output.isEnabled())
+                commitSetting(&microtonal::Settings::mpe, output.getSelectedId() == 2);
+        };
+        monitor.onClick = [this] { commitSetting(&microtonal::Settings::monitor, monitor.getToggleState()); };
+        follow.onClick = [this] { commitSetting(&microtonal::Settings::followHost, follow.getToggleState()); };
         applyRatios.onClick = [this] { apply(); };
         generate.onClick = [this] {
             if (processor.isGenerating())
@@ -403,26 +510,46 @@ struct MicrotonalComposerPanel::Impl {
             if (commit())
                 processor.generateMicrotonal(true);
         };
-        play.onClick = [this] {
-            if (processor.previewRequested() || (settings.followHost && processor.isPlaying()))
-                processor.stopMicrotonalAudition();
-            else
-                processor.startMicrotonalAudition(chordPage ? 1 : 0);
-        };
-        exportFile.onClick = [this] { chooseExport(chordPage ? 1 : 0); };
+        play.onClick = [this] { toggleSource(chordPage() ? 1 : 0); };
+        exportFile.onClick = [this] { chooseExport(chordPage() ? 1 : 0); };
         exportPair.setComponentID("exportMicrotonalPair");
         exportPair.onClick = [this] { chooseExport(2); };
         drag.onClick = exportFile.onClick;
         drag.onDrag = [this] {
             auto file = juce::File::getSpecialLocation(juce::File::tempDirectory)
                             .getNonexistentChildFile("microtonal", ".mid", false);
-            if (processor.exportMicrotonalMidi(file, chordPage ? 1 : 0).wasOk()) {
+            if (processor.exportMicrotonalMidi(file, chordPage() ? 1 : 0).wasOk()) {
                 temporaryFiles.push_back(file);
                 juce::DragAndDropContainer::performExternalDragDropOfFiles({file.getFullPathName()}, false,
                                                                            &drag);
             }
         };
         sync();
+    }
+    void showView(View next) {
+        view = next;
+        feedback.setText({}, juce::dontSendNotification);
+        sync();
+        owner.resized();
+        owner.refreshDisplay();
+    }
+    bool selectSlot(int slot) {
+        if (chordPage() || !juce::isPositiveAndBelow(slot, microtonal::slotCount))
+            return false;
+        if (livePage() && (!workspace.variations[size_t(slot)].count ||
+                           (processor.isPlaying() && processor.microtonalPlaybackSource() == 1)))
+            return true;
+        const auto result = processor.selectMicrotonalVariation(slot, livePage());
+        feedback.setText(result.failed() ? interfaceText(result.getErrorMessage(), processor.interfaceLanguageIndex())
+                                         : juce::String(), juce::dontSendNotification);
+        return true;
+    }
+    void toggleSource(int source) {
+        if ((processor.previewRequested() || processor.isPlaying()) &&
+            processor.microtonalPlaybackSource() == source)
+            processor.stopMicrotonalAudition();
+        else
+            processor.startMicrotonalAudition(source);
     }
     void chooseExport(int source) {
         chooser = std::make_unique<juce::FileChooser>(
@@ -446,12 +573,27 @@ struct MicrotonalComposerPanel::Impl {
         for (const auto& file : temporaryFiles)
             file.deleteFile();
     }
+    template <typename T>
+    void commitSetting(T microtonal::Settings::* field, T value) {
+        if (updating)
+            return;
+        const auto result = processor.setMicrotonalSetting(field, value);
+        if (result.failed()) {
+            sync();
+            feedback.setText(interfaceText(result.getErrorMessage(), language), juce::dontSendNotification);
+        } else {
+            settings.*field = value;
+            feedback.setText({}, juce::dontSendNotification);
+        }
+    }
     bool commit(bool readControls = true) {
         if (updating)
             return true;
         if (readControls) {
             if (!settings.tuning.rational)
                 settings.tuning.divisions = int(divisions.getValue());
+            if (settings.paletteCount && settings.palette[size_t(settings.paletteCount - 1)] >= settings.tuning.divisions)
+                settings.paletteCount = 0;
             settings.baseHz = base.getValue();
             settings.octaves = int(octaves.getValue());
             settings.beats = beats.getValue();
@@ -462,11 +604,6 @@ struct MicrotonalComposerPanel::Impl {
             settings.mutation = mutation.getValue();
             settings.population = int(population.getValue());
             settings.generations = int(generations.getValue());
-            settings.tempo = tempo.getValue();
-            settings.monitor = monitor.getToggleState();
-            settings.followHost = follow.getToggleState();
-            if (!chordPage)
-                settings.mpe = output.getSelectedId() == 2;
             constexpr int lengths[]{0, 1, 2, 3, 4, 6, 8, 12, 16};
             settings.bars = lengths[std::clamp(bars.getSelectedId(), 1, 9) - 1];
             settings.division = 4 << std::clamp(grid.getSelectedId(), 1, 3);
@@ -478,16 +615,13 @@ struct MicrotonalComposerPanel::Impl {
             settings.space = space.getValue();
             settings.arousal = arousal.getValue();
             settings.weirdness = weirdness.getValue();
-            settings.swing = swing.getValue();
-            settings.gate = gate.getValue();
-            settings.humanize = humanize.getValue();
             settings.crossover = crossover.getValue();
-            settings.hostMeter = hostMeter.getToggleState();
-            settings.evolveEachLoop = eachLoop.getToggleState();
         }
         const auto result = processor.setMicrotonalSettings(settings);
-        if (result.failed())
-            feedback.setText(result.getErrorMessage(), juce::dontSendNotification);
+        if (result.failed()) {
+            sync();
+            feedback.setText(interfaceText(result.getErrorMessage(), language), juce::dontSendNotification);
+        }
         return result.wasOk();
     }
     bool commitChords() {
@@ -512,34 +646,60 @@ struct MicrotonalComposerPanel::Impl {
         return result.wasOk();
     }
     void visibility() {
-        for (auto* c : std::initializer_list<juce::Component*>{&generate, &evolve, &phrase, &mode, &editNotes,
-                                                               &characterTab, &rhythmTab, &searchTab})
-            c->setVisible(!chordPage);
-        for (auto* c : std::initializer_list<juce::Component*>{&newChords, &fromChords, &newPair, &revoice,
-                                                               &chordLength, &chordRhythm, &chordShape,
-                                                               &voicing, &chordVoices, &originality, &colour,
-                                                               &brightness, &resolve, &together, &exportPair})
-            c->setVisible(chordPage);
+        const bool melody = view == View::melody, chords = chordPage(), live = livePage();
+        auto show = [](bool active, std::initializer_list<juce::Component*> controls) {
+            for (auto* control : controls)
+                control->setVisible(active);
+        };
+        show(!live, {&system, &grammar, &divisions, &base, &octaves, &beats, &bars, &meter, &grid, &grouping,
+                     &hostMeter, &undo, &redo, &roll, &info, &exportFile, &drag});
+        show(melody, {&evolve, &phrase, &mode, &editNotes, &characterTab, &rhythmTab, &searchTab, &advancedTab});
+        show(melody || (live && emptyBank), {&generate, &copyMelody});
+        show(chords, {&newChords, &fromChords, &newPair, &revoice, &chordLength, &chordRhythm, &chordShape,
+                      &voicing, &chordVoices, &originality, &colour, &brightness, &resolve, &exportPair});
         for (auto& variant : variants)
-            variant.setVisible(!chordPage);
-        for (auto* c : {&consonance, &diversity, &movement, &dynamics, &space, &arousal, &weirdness, &density,
-                        &mutation})
-            c->setVisible(!chordPage && controlsPage == 0);
-        for (auto* c : {&syncopation, &swing, &gate, &humanize})
-            c->setVisible(!chordPage && controlsPage == 1);
-        keepRhythm.setVisible(!chordPage && controlsPage == 1);
-        hostMeter.setVisible(!chordPage && controlsPage == 1);
-        eachLoop.setVisible(!chordPage && controlsPage == 1);
-        for (auto* c : {&population, &generations, &crossover})
-            c->setVisible(!chordPage && controlsPage == 2);
-        stats.setVisible(chordPage || controlsPage == 2);
-        melodyTab.setColour(juce::TextButton::buttonColourId, chordPage ? surface : violet);
-        chordsTab.setColour(juce::TextButton::buttonColourId, chordPage ? violet : surface);
-        for (int i = 0; i < 3; ++i) {
-            auto* tab = i == 0 ? &characterTab : i == 1 ? &rhythmTab : &searchTab;
-            tab->setColour(juce::TextButton::buttonColourId, controlsPage == i ? teal : surface);
-        }
+            variant.setVisible(melody || (live && !emptyBank));
+        show(melody && controlsPage == 0, {&consonance, &movement, &space, &density, &mutation, &syncopation});
+        show(melody && controlsPage == 3, {&diversity, &dynamics, &arousal, &weirdness});
+        show(chords || (melody && controlsPage == 0), {&degreePalette, &applyDegrees});
+        show(!chords, {&switchAtLoop, &variantStatus});
+        show(live, {&midiPads, &soloChords});
+        show(!live && settings.tuning.rational, {&ratios, &applyRatios});
+        palettePreset.setVisible(!live && !settings.tuning.rational);
+        show(melody && controlsPage == 1, {&swing, &gate, &humanize, &keepRhythm, &eachLoop});
+        show(melody && controlsPage == 2, {&population, &generations, &crossover});
+        stats.setVisible(chords || (melody && controlsPage == 2));
+        auto markTab = [](juce::TextButton& tab, bool active, juce::Colour tint) {
+            tab.setColour(juce::TextButton::buttonColourId, active ? tint : surface);
+            tab.setColour(juce::TextButton::buttonOnColourId, tint);
+            tab.setColour(juce::TextButton::textColourOffId, active ? background : text);
+            tab.setToggleState(active, juce::dontSendNotification);
+        };
+        markTab(melodyTab, melody, violet);
+        markTab(chordsTab, chords, violet);
+        markTab(liveTab, live, teal);
+        int index = 0;
+        for (auto* tab : {&characterTab, &rhythmTab, &searchTab, &advancedTab})
+            markTab(*tab, index++ == controlsPage, teal);
         owner.repaint();
+    }
+    void commitDegrees() {
+        auto next = settings;
+        std::string error;
+        if (!microtonal::setDegreePalette(next, degreePalette.getText().toStdString(), error)) {
+            feedback.setText(tr("Use increasing degrees starting at 0, below the octave division. Empty means all degrees.",
+                                "Wpisz rosnące stopnie od 0 do wartości mniejszej niż podział oktawy. Puste pole: wszystkie."),
+                             juce::dontSendNotification);
+            return;
+        }
+        const auto result = processor.setMicrotonalSettings(next);
+        if (result.wasOk()) {
+            settings = next;
+            feedback.setText(tr("Degree palette applies to the next melody and chord search.",
+                                "Wybrane stopnie dotyczą następnej generacji melodii i akordów."),
+                             juce::dontSendNotification);
+        } else
+            feedback.setText(result.getErrorMessage(), juce::dontSendNotification);
     }
     void apply() {
         auto t = settings.tuning;
@@ -549,12 +709,13 @@ struct MicrotonalComposerPanel::Impl {
                 tr("Invalid ratios: start at 1/1; use increasing fractions below 2/1.",
                    "Błędne proporcje: zacznij od 1/1; ułamki muszą rosnąć i być mniejsze od 2/1."),
                 juce::dontSendNotification);
-            updating = true;
-            system.setSelectedId(settings.tuning.rational ? 102 : settings.tuning.divisions,
-                                 juce::dontSendNotification);
-            updating = false;
+            const int id = settings.tuning.rational ? customRatios :
+                (system.indexOfItemId(settings.tuning.divisions) >= 0 ? settings.tuning.divisions : customEdo);
+            system.setSelectedId(id, juce::dontSendNotification);
             return;
         }
+        if (!microtonal::sameTuning(settings.tuning, t))
+            settings.paletteCount = 0;
         settings.tuning = t;
         commit(false);
         feedback.setText({}, juce::dontSendNotification);
@@ -589,18 +750,21 @@ struct MicrotonalComposerPanel::Impl {
         if (controlsLanguage != language) {
             controlsLanguage = language;
             title.setText(tr("MICROTONAL COMPOSER", "MIKROTONOWY KOMPOZYTOR"), juce::dontSendNotification);
-            subtitle.setText(tr("Melody and chords in your tuning. Meter, grouping and rhythm follow the "
-                                "conventional generator.",
-                                "Melodia i akordy w wybranym stroju. Metrum, grupowanie i rytm działają jak "
-                                "w zwykłym generatorze."),
-                             juce::dontSendNotification);
             melodyTab.setButtonText(tr("Melody", "Melodia"));
             chordsTab.setButtonText(tr("Chords", "Akordy"));
+            liveTab.setButtonText(tr("Live", "Na żywo"));
+            liveTab.setTooltip(tr("Perform with the twelve variations and switch between melody, chords and the pair.",
+                                  "Graj wariantami i przełączaj odsłuch między melodią, akordami i duetem."));
+            midiPads.setButtonText(tr("MIDI pads 48–59", "Pady MIDI 48–59"));
+            midiPads.setTooltip(tr("A note-on selects a variation. While stopped it prepares the slot. Start the DAW or press Play to hear it.",
+                                   "Naciśnięcie pada wybiera wariant. Przy zatrzymanym transporcie przygotowuje go do wejścia. Uruchom DAW lub kliknij Graj."));
             characterTab.setButtonText(tr("Character", "Charakter"));
             rhythmTab.setButtonText(tr("Rhythm / playback", "Rytm / odtwarzanie"));
             searchTab.setButtonText(tr("Search", "Wyszukiwanie"));
             keepRhythm.setButtonText(tr("Keep rhythm", "Zachowaj rytm"));
-            hostMeter.setButtonText(tr("Host meter", "Metrum hosta"));
+            hostMeter.setButtonText("DAW");
+            hostMeter.setTooltip(tr("Use the meter reported by the DAW. Entering a meter here selects it manually.",
+                                    "Przejmuj metrum z DAW. Wpisanie metrum w tym polu wybiera je ręcznie."));
             eachLoop.setButtonText(tr("Evolve each loop", "Ewoluuj co pętlę"));
             editNotes.setButtonText(tr("Edit notes", "Edytuj dźwięki"));
             resolve.setButtonText(tr("Resolve to base", "Zakończ na podstawie"));
@@ -610,7 +774,17 @@ struct MicrotonalComposerPanel::Impl {
             fromChords.setButtonText(tr("Melody from chords", "Melodia do akordów"));
             newPair.setButtonText(tr("New chords + melody", "Nowe akordy + melodia"));
             revoice.setButtonText(tr("Revoice", "Zmień przewroty"));
-            together.setButtonText(tr("Play together", "Graj razem"));
+            switchAtLoop.setButtonText(tr("Switch at loop", "Zmiana co pętlę"));
+            switchAtLoop.setTooltip(tr("Launch the last selected variation at the end of the playing loop. "
+                                       "The Melody bank shares this switch.",
+                                       "Uruchom ostatnio wybrany wariant na końcu granej pętli. Ten "
+                                       "przełącznik działa też w banku Melodia."));
+            copyMelody.setTooltip(tr("Copy the selected Melody bank phrase into this slot. Each stored pitch "
+                                     "moves to the nearest allowed degree within the chosen octaves. Timing, "
+                                     "accents and locks carry over. Undo restores the slot.",
+                                     "Kopiuje wybraną frazę z banku Melodia do tego miejsca. Każda wysokość "
+                                     "trafia na najbliższy dozwolony stopień w wybranych oktawach. Kopia "
+                                     "zachowuje rytm, akcenty i blokady. Cofnij przywraca wariant."));
             exportPair.setButtonText(tr("Melody + chords MIDI", "MIDI melodii + akordów"));
             auto choices = [&](juce::ComboBox& box, const juce::StringArray& entries) {
                 box.clear(juce::dontSendNotification);
@@ -683,21 +857,67 @@ struct MicrotonalComposerPanel::Impl {
         colour.setValue(cs.colour, juce::dontSendNotification);
         brightness.setValue(cs.brightness, juce::dontSendNotification);
         resolve.setToggleState(cs.resolve, juce::dontSendNotification);
+        copyMelody.setButtonText(tr("Copy Melody into slot ", "Kopiuj melodię do wariantu ") +
+                                 juce::String(workspace.selected + 1));
+        midiPads.setToggleState(settings.midiPads, juce::dontSendNotification);
+        shownAudible = shownQueued = shownSource = -2;
         for (int i = 0; i < microtonal::slotCount; ++i) {
             auto& button = variants[size_t(i)];
             const auto& c = workspace.variations[size_t(i)];
-            button.setButtonText(juce::String(i + 1).paddedLeft('0', 2) + (c.favourite ? " *" : "") +
-                                 "  /  " + juce::String(c.count));
-            button.setColour(juce::TextButton::buttonColourId,
-                             i == workspace.selected ? violet.withAlpha(0.5f) : surface);
+            button.setPhrase(i, c, livePage(), settings.midiPads, language == 1);
             button.setTooltip(tr("Select a variation. Shift-click to pin it against regeneration.",
                                  "Wybierz wariant. Shift+klik przypina go przed ponownym generowaniem."));
         }
     }
+    void refreshVariants() {
+        const int audible = processor.audibleMicrotonalVariation();
+        const int queued = processor.queuedMicrotonalVariation();
+        const int source = processor.isPlaying() ? processor.microtonalPlaybackSource() : -1;
+        if (livePage() && audible >= 0)
+            variants[size_t(audible)].setLoopProgress(processor.microtonalLoopProgress());
+        if (audible == shownAudible && queued == shownQueued && source == shownSource)
+            return;
+        shownAudible = audible;
+        shownQueued = queued;
+        shownSource = source;
+        auto status = tr("Variations   1–9  0  -  =", "Warianty   1–9  0  -  =");
+        if (source == 1)
+            status = tr("Playing chords", "Grają akordy");
+        else if (audible >= 0)
+            status = tr("Playing ", "Gra ") + juce::String(audible + 1).paddedLeft('0', 2) +
+                     (source == 2 ? tr(" + chords", " + akordy") : juce::String());
+        else if (livePage()) {
+            status = emptyBank ? tr("Empty variation bank", "Pusty bank wariantów")
+                               : tr("Selected ", "Wybrany wariant ") + juce::String(workspace.selected + 1).paddedLeft('0', 2);
+            if (!emptyBank && processor.microtonalPlaybackSource() == 1)
+                status += tr("   /   Next start: chords", "   /   Start zagra akordy");
+        }
+        if (queued >= 0)
+            status += tr("   /   After this loop: ", "   /   Po pętli zagra ") +
+                      juce::String(queued + 1).paddedLeft('0', 2);
+        variantStatus.setText(status, juce::dontSendNotification);
+        variantStatus.setColour(juce::Label::textColourId, queued >= 0 ? gold : livePage() ? text : muted);
+        for (int i = 0; i < microtonal::slotCount; ++i) {
+            auto& pad = variants[size_t(i)];
+            if (i != audible || !livePage())
+                pad.setLoopProgress(-1);
+            const bool selected = i == workspace.selected;
+            const auto label = i == queued ? tr("Next loop", "Następna pętla") :
+                               i == audible ? tr("Playing", "Gra") :
+                               selected ? tr("Selected", "Wybrany") : juce::String();
+            pad.setEnabled(!livePage() || (workspace.variations[size_t(i)].count > 0 && source != 1));
+            pad.setPerformanceState(label, i == queued ? gold : i == audible ? teal : selected ? violet : muted,
+                                    i == queued || i == audible || selected);
+        }
+    }
     void sync() {
+        revision = processor.microtonalRevision();
         workspace = processor.microtonalSnapshot();
         settings = workspace.settings;
-        clip = chordPage ? workspace.chords : workspace.clip;
+        emptyBank = std::none_of(workspace.variations.begin(), workspace.variations.end(),
+                                 [](const auto& c) { return c.count > 0; });
+        pairAvailability = processor.microtonalPairAvailability();
+        clip = chordPage() ? workspace.chords : workspace.clip;
         if (clip.count == 0) {
             clip.tuning = settings.tuning;
             clip.baseHz = settings.baseHz;
@@ -708,31 +928,47 @@ struct MicrotonalComposerPanel::Impl {
             clip.groupCount = settings.groupCount;
             clip.groupUnit = settings.groupUnit;
             clip.grid = 4.0 / settings.division;
-            clip.polyphonic = chordPage;
+            clip.polyphonic = chordPage();
         }
         updating = true;
         if (language != processor.interfaceLanguageIndex()) {
             language = processor.interfaceLanguageIndex();
-            title.setText(tr("MICROTONAL LAB", "LABORATORIUM MIKROTONOWE"), juce::dontSendNotification);
-            subtitle.setText(tr("Independent evolution in EDO and ratio pitch spaces. Click a note to "
-                                "inspect its exact pitch.",
-                                "Niezależna ewolucja w EDO i strojach ułamkowych. Kliknij dźwięk, aby "
-                                "sprawdzić jego wysokość."),
-                             juce::dontSendNotification);
             system.clear(juce::dontSendNotification);
-            for (int edo : {7, 8, 9, 10, 13, 17, 19, 22, 24, 31, 53})
+            system.addSectionHeading(tr("Musical starting points", "Muzyczne punkty wyjścia"));
+            system.addItem(tr("19-EDO / seven scale degrees", "19-EDO / siedem stopni skali"), diatonic19);
+            system.addItem(tr("31-EDO / harmonic series", "31-EDO / szereg harmoniczny"), overtone31);
+            system.addItem(tr("Just diatonic / scale steps", "Diatonika naturalna / stopnie"), justDiatonic);
+            system.addItem(tr("4:5:6:7 / harmonic seventh", "4:5:6:7 / septyma naturalna"), harmonicSeventh);
+            system.addSectionHeading(tr("Choose tuning", "Wybierz strój"));
+            for (int edo : {7, 8, 9, 10, 12, 13, 17, 19, 22, 24, 31, 53})
                 system.addItem(juce::String(edo) + "-EDO", edo);
-            system.addItem(tr("Custom EDO", "Własny podział EDO"), 101);
-            system.addItem(tr("Just ratios", "Proporcje ułamkowe"), 102);
+            system.addItem(tr("Custom EDO", "Własny podział EDO"), customEdo);
+            system.addItem(tr("Exact ratios", "Dokładne proporcje"), customRatios);
+            grammar.clear(juce::dontSendNotification);
+            grammar.addItemList({tr("Simple ratios", "Proste proporcje"), tr("Scale steps", "Stopnie skali"),
+                                 tr("Harmonic series", "Szereg harmoniczny")}, 1);
+            palettePreset.clear(juce::dontSendNotification);
+            palettePreset.addItem(tr("All degrees", "Wszystkie stopnie"), 1);
+            palettePreset.addItem(tr("5 degrees from fifths", "5 stopni z kwint"), 5);
+            palettePreset.addItem(tr("7 degrees from fifths", "7 stopni z kwint"), 7);
+            palettePreset.addItem(tr("Custom degrees", "Własne stopnie"), 99);
+            palettePreset.setItemEnabled(99, false);
             output.clear(juce::dontSendNotification);
             output.addItem(tr("Pitch bend / +/-2 semitones", "Pitch bend / +/-2 półtony"), 1);
             output.addItem("MPE / +/-48", 2);
-            applyRatios.setButtonText(tr("Apply ratios", "Zastosuj proporcje"));
+            applyRatios.setButtonText(tr("Apply", "Zastosuj"));
+            applyDegrees.setButtonText(tr("Use degrees", "Użyj stopni"));
+            advancedTab.setButtonText(tr("More", "Więcej"));
+            degreePalette.setTextToShowWhenEmpty(tr("All degrees", "Wszystkie stopnie"), muted);
+            degreePalette.setTooltip(tr("Octave-relative degree numbers, starting at 0. Example in 19-EDO: 0 3 6 8 11 14 17. Empty uses the complete pitch space. Applies to the next search; locked notes retain their pitches.",
+                                        "Numery stopni w oktawie, od 0. Przykład w 19-EDO: 0 3 6 8 11 14 17. Puste pole używa całego stroju. Dotyczy następnej generacji; blokady zachowują wysokości."));
             evolve.setButtonText(tr("Evolve sequence", "Ewoluuj sekwencję"));
             exportFile.setButtonText(tr("Export MIDI...", "Eksportuj MIDI..."));
             drag.setButtonText(tr("Drag MIDI", "Przeciągnij MIDI"));
             monitor.setButtonText(tr("Internal sound", "Dźwięk wewnętrzny"));
             follow.setButtonText(tr("Follow DAW", "Podążaj za DAW"));
+            hostTempo.setTooltip(tr("Tempo comes from the DAW. Turn off Follow DAW to adjust the local tempo.",
+                                    "Tempo pochodzi z DAW. Wyłącz Podążaj za DAW, aby ustawić tempo lokalne."));
             consonance.setTooltip(tr("Reward proximity to simple frequency ratios. A harmonic-timbre "
                                      "heuristic, not a universal measure of beauty.",
                                      "Premiuje bliskość prostych proporcji częstotliwości. Heurystyka dla "
@@ -747,11 +983,52 @@ struct MicrotonalComposerPanel::Impl {
                    "MPE."));
         }
         const bool preset = system.indexOfItemId(settings.tuning.divisions) >= 0;
-        system.setSelectedId(settings.tuning.rational ? 102
+        system.setSelectedId(settings.tuning.rational ? customRatios
                              : preset                 ? settings.tuning.divisions
-                                                      : 101,
+                                                      : customEdo,
                              juce::dontSendNotification);
+        grammar.setSelectedId(int(settings.grammar) + 1, juce::dontSendNotification);
+        int paletteId = settings.paletteCount ? 99 : 1;
+        for (int tones : {5, 7}) {
+            auto generated = settings;
+            std::string error;
+            const bool available = microtonal::setGeneratedPalette(generated, tones, error);
+            palettePreset.setItemEnabled(tones, available);
+            if (available && settings.paletteCount == tones &&
+                std::equal(settings.palette.begin(), settings.palette.begin() + tones,
+                           generated.palette.begin()))
+                paletteId = tones;
+        }
+        palettePreset.setSelectedId(paletteId, juce::dontSendNotification);
+        const auto description =
+            settings.grammar == microtonal::PitchGrammar::scaleSteps
+                ? tr("Scale steps favour neighbouring tones in melodies and alternate degrees in chords.",
+                     "Melodia chętniej przechodzi na sąsiedni stopień palety. Akordy dobierają dźwięki co "
+                     "drugi stopień.")
+            : settings.grammar == microtonal::PitchGrammar::harmonicSeries
+                ? tr("Harmonic series favours intervals and chord tones near the overtones of a shared "
+                     "fundamental.",
+                     "Generator szuka dźwięków bliskich alikwotom wspólnego tonu podstawowego.")
+                : tr("Simple ratios favour intervals close to small whole-number frequency ratios.",
+                     "Generator premiuje interwały, których częstotliwości mają proste proporcje.");
+        subtitle.setText(description, juce::dontSendNotification);
+        grammar.setTooltip(description);
+        if (clip.count &&
+            (!microtonal::sameTuning(clip.tuning, settings.tuning) || clip.baseHz != settings.baseHz)) {
+            auto tuningName = [this](const microtonal::Tuning& t, double hz) {
+                const auto name = t.rational ? juce::String(t.divisions) + tr(" ratios", " proporcji")
+                                             : juce::String(t.divisions) + "-EDO";
+                return name + " / " + juce::String(hz, 2) + " Hz";
+            };
+            subtitle.setText(tr("Displayed phrase  ", "Widoczna fraza  ") +
+                                 tuningName(clip.tuning, clip.baseHz) +
+                                 tr("     •     Next search  ", "     •     Następna generacja  ") +
+                                 tuningName(settings.tuning, settings.baseHz),
+                             juce::dontSendNotification);
+        }
         divisions.setValue(settings.tuning.divisions, juce::dontSendNotification);
+        if (!degreePalette.hasKeyboardFocus(true))
+            degreePalette.setText(juce::String(microtonal::degreePaletteText(settings)), false);
         divisions.setEnabled(!settings.tuning.rational);
         if (settings.tuning.rational && !ratios.hasKeyboardFocus(true))
             ratios.setText(juce::String(microtonal::ratioText(settings.tuning)), false);
@@ -767,12 +1044,18 @@ struct MicrotonalComposerPanel::Impl {
         population.setValue(settings.population, juce::dontSendNotification);
         generations.setValue(settings.generations, juce::dontSendNotification);
         syncMore();
-        output.setSelectedId(chordPage || settings.mpe ? 2 : 1, juce::dontSendNotification);
-        output.setEnabled(!chordPage);
+        title.setText(livePage() ? tr("Live variations", "Warianty na żywo")
+                                 : tr("Microtonal composer", "Kompozytor mikrotonowy"), juce::dontSendNotification);
+        if (livePage())
+            subtitle.setText(tr("Choose a pad or use the number row: 1–9, 0, -, =. Space starts or stops playback.",
+                                "Wybierz pad lub użyj klawiszy 1–9, 0, -, =. Spacja uruchamia i zatrzymuje odsłuch."),
+                             juce::dontSendNotification);
+        pairHint.setText(pairAvailability.failed() ? tr("Pair   /   ", "Duet   /   ") +
+                             interfaceText(pairAvailability.getErrorMessage(), language) : juce::String(),
+                         juce::dontSendNotification);
         monitor.setToggleState(settings.monitor, juce::dontSendNotification);
         follow.setToggleState(settings.followHost, juce::dontSendNotification);
         updating = false;
-        revision = processor.microtonalRevision();
         describeNote();
         visibility();
         owner.repaint();
@@ -783,12 +1066,16 @@ MicrotonalComposerPanel::MicrotonalComposerPanel(GeneticVSTComposerJUCEAudioProc
     : impl(std::make_unique<Impl>(*this, p)) {}
 MicrotonalComposerPanel::~MicrotonalComposerPanel() = default;
 
+bool MicrotonalComposerPanel::selectVariation(int slot) {
+    return impl->selectSlot(slot);
+}
 void MicrotonalComposerPanel::togglePlayback() {
     auto& p = *impl;
-    if (p.processor.previewRequested() || (p.settings.followHost && p.processor.isPlaying()))
+    if (p.processor.previewRequested() || p.processor.isPlaying())
         p.processor.stopMicrotonalAudition();
     else
-        p.processor.startMicrotonalAudition(p.chordPage ? 1 : 0);
+        p.processor.startMicrotonalAudition(p.livePage() ? p.processor.microtonalPlaybackSource() :
+                                            p.chordPage() ? 1 : 0);
 }
 void MicrotonalComposerPanel::refreshDisplay() {
     auto& p = *impl;
@@ -811,46 +1098,94 @@ void MicrotonalComposerPanel::refreshDisplay() {
     p.evolve.setTooltip(
         p.tr("Evolve the selected variation. Keep rhythm protects timing; locked notes always survive.",
              "Ewoluuj wybrany wariant. Zachowaj rytm chroni czasy, a zablokowane dźwięki zawsze pozostają."));
-    p.play.setEnabled(p.clip.count > 0);
     p.exportFile.setEnabled(p.clip.count > 0);
     p.drag.setEnabled(p.clip.count > 0);
     p.fromChords.setEnabled(!busy && p.workspace.chords.count > 0);
     p.newPair.setEnabled(!busy);
+    p.copyMelody.setEnabled(!busy);
     p.revoice.setEnabled(!busy && p.workspace.chords.count > 0);
     p.undo.setEnabled(p.processor.canUndoMicrotonal());
     p.redo.setEnabled(p.processor.canRedoMicrotonal());
-    p.together.setEnabled(p.workspace.clip.count > 0 && p.workspace.chords.count > 0 &&
-                          microtonal::sameTuning(p.workspace.clip.tuning, p.workspace.chords.tuning) &&
-                          p.workspace.clip.baseHz == p.workspace.chords.baseHz);
-    p.exportPair.setEnabled(p.together.isEnabled());
-    const bool playing = p.processor.previewRequested() || (p.settings.followHost && p.processor.isPlaying());
-    p.play.setPlaying(playing);
-    p.play.setButtonText(p.tr(playing ? "Stop" : "Play", playing ? "Stop" : "Graj"));
-    const auto snapshot = p.processor.microtonalSnapshot();
-    const auto& stat = p.chordPage ? snapshot.chordStats : snapshot.stats;
-    p.stats.setText(
-        p.tr("Generation ", "Pokolenie ") + juce::String(stat.generation) + " / " +
-            juce::String(p.settings.generations) + p.tr("   |   Evaluations ", "   |   Oceny ") +
-            juce::String(juce::int64(stat.evaluations)) + "   |   Fitness " +
-            juce::String(stat.best.total, 3) + "\n" + p.tr("Ratio affinity ", "Zgodność proporcji ") +
-            juce::String(stat.best.harmonicity, 3) + p.tr("   |   Variety ", "   |   Różnorodność ") +
-            juce::String(stat.best.variety, 3) + p.tr("   |   Rhythm planner ", "   |   Planowanie rytmu ") +
-            juce::String(juce::int64(stat.rhythmEvaluations)),
-        juce::dontSendNotification);
+    const bool playing = p.processor.previewRequested() || p.processor.isPlaying();
+    const int source = p.processor.microtonalPlaybackSource();
+    const bool playingPage = playing && source == (p.chordPage() ? 1 : 0);
+    const bool playingBoth = playing && source == 2;
+    p.soloChords.setEnabled(p.workspace.chords.count > 0 || (playing && source == 1));
+    p.together.setEnabled(playingBoth || p.pairAvailability.wasOk());
+    p.exportPair.setEnabled(p.pairAvailability.wasOk());
+    p.play.setEnabled(p.clip.count > 0 || playingPage);
+    p.play.setPlaying(playingPage);
+    p.play.setButtonText(playingPage ? p.tr("Stop", "Stop") : p.chordPage() ? p.tr("Play chords", "Graj akordy") :
+                          p.tr("Play melody", "Graj melodię"));
+    p.soloChords.setPlaying(playing && source == 1);
+    p.soloChords.setButtonText(playing && source == 1 ? p.tr("Stop chords", "Zatrzymaj akordy") : p.tr("Play chords", "Graj akordy"));
+    p.together.setPlaying(playingBoth);
+    p.together.setButtonText(playingBoth ? p.tr("Stop both", "Zatrzymaj oba") : p.tr("Play together", "Graj razem"));
+    const bool polyphonicOutput = playing ? source != 0 : p.livePage() ? source != 0 : p.chordPage();
+    p.output.setSelectedId(polyphonicOutput || p.settings.mpe ? 2 : 1, juce::dontSendNotification);
+    p.output.setEnabled(!polyphonicOutput);
+    p.refreshVariants();
+    const double bpm = p.processor.reportedHostTempo();
+    const bool usingHostTempo = p.settings.followHost && bpm > 0;
+    p.tempo.setVisible(!usingHostTempo);
+    p.hostTempo.setVisible(usingHostTempo);
+    if (usingHostTempo)
+        p.hostTempo.setText("DAW  " + juce::String(bpm, 1) + " BPM", juce::dontSendNotification);
+    if (p.stats.isVisible()) {
+        const auto stat = p.processor.microtonalSearchStats(p.chordPage());
+        p.stats.setText(
+            p.tr("Generation ", "Pokolenie ") + juce::String(stat.generation) + " / " +
+                juce::String(p.settings.generations) + p.tr("   |   Evaluations ", "   |   Oceny ") +
+                juce::String(juce::int64(stat.evaluations)) + "   |   Fitness " +
+                juce::String(stat.best.total, 3) + "\n" + p.tr("Ratio affinity ", "Zgodność proporcji ") +
+                juce::String(stat.best.harmonicity, 3) + p.tr("   |   Variety ", "   |   Różnorodność ") +
+                juce::String(stat.best.variety, 3) +
+                p.tr("   |   Rhythm planner ", "   |   Planowanie rytmu ") +
+                juce::String(juce::int64(stat.rhythmEvaluations)),
+            juce::dontSendNotification);
+    }
     p.roll.repaint();
 }
 void MicrotonalComposerPanel::resized() {
     auto& p = *impl;
     const int w = getWidth(), x = 298, rw = w - x - 12;
-    p.title.setBounds(12, 0, w - 270, 32);
+    p.title.setBounds(12, 0, w - 366, 32);
     p.subtitle.setBounds(12, 34, w - 24, 28);
-    p.melodyTab.setBounds(w - 234, 4, 106, 28);
-    p.chordsTab.setBounds(w - 120, 4, 108, 28);
+    p.melodyTab.setBounds(w - 348, 4, 106, 28);
+    p.chordsTab.setBounds(w - 236, 4, 106, 28);
+    p.liveTab.setBounds(w - 124, 4, 112, 28);
+    const int footerX = p.livePage() ? 12 : x;
+    p.output.setBounds(footerX, 716, 224, 28);
+    p.monitor.setBounds(footerX + 234, 716, 160, 28);
+    p.follow.setBounds(footerX + 402, 716, 146, 28);
+    p.tempo.setBounds(w - 154, 716, 142, 26);
+    p.hostTempo.setBounds(p.tempo.getBounds());
+    p.variantStatus.setFont(font(p.livePage() ? 27 : 14, true));
+    p.pairHint.setFont(font(p.livePage() ? 16 : 13));
+    p.feedback.setFont(font(p.livePage() ? 16 : 12));
+    if (p.livePage()) {
+        p.variantStatus.setBounds(12, 73, w - 24, 38);
+        p.play.setBounds(12, 124, 154, 42);
+        p.soloChords.setBounds(174, 124, 154, 42);
+        p.together.setBounds(336, 124, 164, 42);
+        p.switchAtLoop.setBounds(w - 420, 124, 184, 42);
+        p.midiPads.setBounds(w - 222, 124, 210, 42);
+        p.pairHint.setBounds(12, 171, w - 24, 28);
+        const int padWidth = (w - 24 - 3 * 12) / 4;
+        for (int i = 0; i < microtonal::slotCount; ++i)
+            p.variants[size_t(i)].setBounds(12 + (i % 4) * (padWidth + 12), 208 + (i / 4) * 151, padWidth, 140);
+        p.generate.setBounds(w / 2 - 250, 381, 244, 48);
+        p.copyMelody.setBounds(w / 2 + 6, 381, 244, 48);
+        p.feedback.setBounds(12, 663, w - 24, 37);
+        return;
+    }
     p.system.setBounds(12, 92, 246, 28);
-    p.divisions.setBounds(12, 146, 246, 24);
-    p.base.setBounds(12, 200, 246, 24);
-    p.ratios.setBounds(12, 254, 246, 28);
-    p.applyRatios.setBounds(12, 288, 246, 26);
+    p.divisions.setBounds(12, 146, 104, 24);
+    p.base.setBounds(124, 146, 134, 24);
+    p.grammar.setBounds(12, 200, 246, 28);
+    p.ratios.setBounds(12, 256, 246, 28);
+    p.applyRatios.setBounds(172, 289, 86, 25);
+    p.palettePreset.setBounds(12, 256, 246, 28);
     p.bars.setBounds(12, 346, 116, 28);
     p.meter.setBounds(142, 346, 116, 28);
     p.grid.setBounds(12, 402, 96, 28);
@@ -859,38 +1194,48 @@ void MicrotonalComposerPanel::resized() {
     p.mode.setBounds(142, 458, 116, 28);
     p.octaves.setBounds(12, 514, 116, 24);
     p.beats.setBounds(142, 514, 116, 24);
-    p.generate.setBounds(12, 558, 246, 34);
-    p.evolve.setBounds(12, 600, 246, 32);
-    p.undo.setBounds(12, 650, 116, 28);
-    p.redo.setBounds(142, 650, 116, 28);
-    p.feedback.setBounds(12, 682, 246, 54);
+    p.generate.setBounds(12, 550, 246, 31);
+    p.evolve.setBounds(12, 587, 246, 29);
+    p.copyMelody.setBounds(12, 622, 246, 29);
+    p.undo.setBounds(12, 659, 116, 28);
+    p.redo.setBounds(142, 659, 116, 28);
+    p.feedback.setBounds(12, 692, 246, 50);
     p.roll.setBounds(x, 76, rw, 228);
     p.info.setBounds(x, 308, rw, 28);
-    p.play.setBounds(x, 344, 88, 32);
-    p.together.setBounds(x + 96, 344, 154, 32);
+    p.play.setBounds(x, 342, 140, 32);
+    p.together.setBounds(x + 148, 342, 148, 32);
     p.exportFile.setBounds(x + rw - 270, 344, 130, 32);
-    p.exportPair.setBounds(x + 258, 344, std::max(100, rw - 536), 32);
+    p.exportPair.setBounds(x + 304, 344, std::max(100, rw - 582), 32);
+    p.pairHint.setBounds(x, 373, rw, 18);
     p.drag.setBounds(x + rw - 132, 344, 132, 32);
-    const int tab = (rw - 16) / 3;
+    const int tab = (rw - 24) / 4;
     p.characterTab.setBounds(x, 392, tab, 28);
     p.rhythmTab.setBounds(x + tab + 8, 392, tab, 28);
     p.searchTab.setBounds(x + 2 * (tab + 8), 392, tab, 28);
+    p.advancedTab.setBounds(x + 3 * (tab + 8), 392, tab, 28);
     const int cw = (rw - 32) / 3;
-    juce::Slider* character[]{&p.consonance, &p.diversity, &p.movement, &p.dynamics, &p.space,
-                              &p.arousal,    &p.weirdness, &p.density,  &p.mutation};
-    for (int i = 0; i < 9; ++i)
+    juce::Slider* character[]{&p.density, &p.space, &p.syncopation, &p.movement, &p.consonance, &p.mutation};
+    for (int i = 0; i < 6; ++i)
         character[i]->setBounds(x + (i % 3) * (cw + 16), 450 + (i / 3) * 52, cw, 24);
-    juce::Slider* rhythm[]{&p.syncopation, &p.swing, &p.gate, &p.humanize};
+    const int degreeY = p.chordPage() ? 595 : 554;
+    p.degreePalette.setBounds(x, degreeY, cw * 2 + 16, 24);
+    p.applyDegrees.setBounds(x + (cw + 16) * 2, degreeY, cw, 24);
+    juce::Slider* more[]{&p.diversity, &p.dynamics, &p.arousal, &p.weirdness};
     for (int i = 0; i < 4; ++i)
+        more[i]->setBounds(x + (i % 3) * (cw + 16), 450 + (i / 3) * 52, cw, 24);
+    juce::Slider* rhythm[]{&p.swing, &p.gate, &p.humanize};
+    for (int i = 0; i < 3; ++i)
         rhythm[i]->setBounds(x + (i % 3) * (cw + 16), 450 + (i / 3) * 52, cw, 24);
     p.keepRhythm.setBounds(x + cw + 16, 502, cw, 24);
-    p.hostMeter.setBounds(x + (cw + 16) * 2, 502, cw, 24);
+    p.hostMeter.setBounds(196, 321, 68, 24);
     p.eachLoop.setBounds(x, 554, cw + 60, 24);
     p.population.setBounds(x, 450, cw, 24);
     p.generations.setBounds(x + cw + 16, 450, cw, 24);
     p.crossover.setBounds(x + (cw + 16) * 2, 450, cw, 24);
-    p.stats.setBounds(x, p.chordPage ? 620 : 488, rw, 56);
+    p.stats.setBounds(x, p.chordPage() ? 620 : 488, rw, 56);
     p.editNotes.setBounds(x + rw - 180, 586, 180, 24);
+    p.switchAtLoop.setBounds(x + rw - 374, 586, 176, 24);
+    p.variantStatus.setBounds(x, 586, rw - 382, 24);
     const int vw = (rw - 5 * 8) / 6;
     for (int i = 0; i < microtonal::slotCount; ++i)
         p.variants[size_t(i)].setBounds(x + (i % 6) * (vw + 8), 616 + (i / 6) * 44, vw, 38);
@@ -907,14 +1252,15 @@ void MicrotonalComposerPanel::resized() {
     p.originality.setBounds(x + cc + 8, 530, cc, 24);
     p.colour.setBounds(x + (cc + 8) * 2, 530, cc, 24);
     p.brightness.setBounds(x + (cc + 8) * 3, 530, cc, 24);
-    p.resolve.setBounds(x, 574, 240, 28);
-    p.output.setBounds(x, 716, 224, 28);
-    p.monitor.setBounds(x + 234, 716, 160, 28);
-    p.follow.setBounds(x + 402, 716, 146, 28);
-    p.tempo.setBounds(x + rw - 142, 716, 142, 26);
+    p.resolve.setBounds(x + rw - 248, 562, 248, 28);
 }
 void MicrotonalComposerPanel::paint(juce::Graphics& g) {
     auto& p = *impl;
+    if (p.livePage()) {
+        g.setColour(line);
+        g.drawHorizontalLine(705, 12.0f, float(getWidth() - 12));
+        return;
+    }
     g.setColour(panel.withAlpha(0.6f));
     g.fillRoundedRectangle(0, 76, 270, float(getHeight() - 76), 10);
     auto label = [&](const char* en, const char* pl, int x, int y, int width) {
@@ -922,32 +1268,42 @@ void MicrotonalComposerPanel::paint(juce::Graphics& g) {
         g.setFont(font(11));
         g.drawText(p.tr(en, pl), x, y, width, 20, juce::Justification::left);
     };
-    label("Pitch system", "System wysokości", 12, 72, 246);
-    label("Equal divisions per octave", "Równe podziały oktawy", 12, 124, 246);
-    label("Base frequency / Hz", "Częstotliwość bazowa / Hz", 12, 178, 246);
-    label("Ratios (1/1 ... < 2/1)", "Proporcje (1/1 ... < 2/1)", 12, 232, 246);
+    label("Tuning / starting point", "Strój / punkt wyjścia", 12, 72, 246);
+    label("Degrees / octave", "Stopnie / oktawa", 12, 124, 108);
+    label("Base pitch / Hz", "Podstawa / Hz", 124, 124, 134);
+    label("Melody and harmony rules", "Reguły melodii i harmonii", 12, 178, 246);
+    if (p.settings.tuning.rational)
+        label("Exact ratios (1/1 to under 2/1)", "Proporcje (od 1/1 do poniżej 2/1)", 12, 232, 246);
+    else
+        label("Degree palette", "Paleta stopni", 12, 232, 246);
     label("Length / bars", "Długość / takty", 12, 324, 116);
-    label("Meter", "Metrum", 142, 324, 116);
+    label("Meter", "Metrum", 142, 324, 54);
     label("Grid", "Siatka", 12, 380, 96);
     label("Grouping", "Grupowanie", 120, 380, 138);
-    if (!p.chordPage) {
+    if (!p.chordPage()) {
         label("Phrase type", "Typ frazy", 12, 436, 116);
         label("Source mode", "Tryb źródła", 142, 436, 116);
     }
     label("Octaves", "Oktawy", 12, 492, 116);
     label("Custom beats", "Własne uderzenia", 142, 492, 116);
     const int x = 298, rw = getWidth() - x - 12, cw = (rw - 32) / 3;
-    if (!p.chordPage) {
+    if (!p.chordPage()) {
         if (p.controlsPage == 0) {
-            const char* en[]{"Ratio preference", "Diversity", "Movement", "Dynamics", "Pause amount",
-                             "Arousal",          "Weirdness", "Density",  "Evolution"};
-            const char* pl[]{"Proste proporcje", "Różnorodność", "Wielkość ruchu", "Dynamika", "Ilość pauz",
-                             "Pobudzenie",       "Niezwykłość",  "Gęstość",        "Ewolucja"};
-            for (int i = 0; i < 9; ++i)
+            const char* en[]{"Density / next search", "Rests / next search", "Syncopation / next search",
+                             "Movement / next search", "Simple ratios / next search", "Change amount / Evolve"};
+            const char* pl[]{"Gęstość / generacja", "Pauzy / generacja", "Synkopy / generacja",
+                             "Ruch / generacja", "Proste proporcje / generacja", "Zakres zmian / ewolucja"};
+            for (int i = 0; i < 6; ++i)
                 label(en[i], pl[i], x + (i % 3) * (cw + 16), 428 + (i / 3) * 52, cw);
+            label("Degree palette / next search", "Używane stopnie / następna generacja", x, 532, rw);
         } else if (p.controlsPage == 1) {
-            const char* en[]{"Syncopation", "Swing", "Gate", "Humanize"};
-            const char* pl[]{"Synkopa", "Swing", "Gate", "Humanizacja"};
+            const char* en[]{"Swing / live", "Gate / live", "Humanize / live"};
+            const char* pl[]{"Swing / od razu", "Gate / od razu", "Humanizacja / od razu"};
+            for (int i = 0; i < 3; ++i)
+                label(en[i], pl[i], x + (i % 3) * (cw + 16), 428 + (i / 3) * 52, cw);
+        } else if (p.controlsPage == 3) {
+            const char* en[]{"Pitch variety", "Rhythmic variety", "Energy macro", "Surprise macro"};
+            const char* pl[]{"Odmiany wysokości", "Odmiany rytmu", "Makro energii", "Makro zaskoczenia"};
             for (int i = 0; i < 4; ++i)
                 label(en[i], pl[i], x + (i % 3) * (cw + 16), 428 + (i / 3) * 52, cw);
         } else {
@@ -955,14 +1311,13 @@ void MicrotonalComposerPanel::paint(juce::Graphics& g) {
             label("Generations", "Pokolenia", x + cw + 16, 428, cw);
             label("Crossover", "Krzyżowanie", x + (cw + 16) * 2, 428, cw);
         }
-        label("VARIATIONS / Shift-click to pin", "WARIANTY / Shift+klik przypina", x, 586, rw - 190);
         g.setColour(violet);
         g.setFont(font(11));
         const auto name = p.clip.tuning.rational ? p.tr("Ratios", "Proporcje")
                                                  : juce::String(p.clip.tuning.divisions) + "-EDO";
         g.drawText(name + " / " + juce::String(p.clip.numerator) + "/" + juce::String(p.clip.denominator) +
                        " / " + juce::String(p.clip.length, 2) + p.tr(" beats", " uderzeń"),
-                   x + 98, 348, rw - 380, 24, juce::Justification::left);
+                   x + 304, 348, rw - 582, 24, juce::Justification::left);
     } else {
         const int cc = (rw - 24) / 4;
         const char* en[]{"Chord length / bars", "Harmonic rhythm", "Rhythm shape", "Voicing", "Voices",
@@ -977,6 +1332,7 @@ void MicrotonalComposerPanel::paint(juce::Graphics& g) {
                          "Jasność"};
         for (int i = 0; i < 8; ++i)
             label(en[i], pl[i], x + (i % 4) * (cc + 8), i < 4 ? 436 : 508, cc);
+        label("Degree palette / next search", "Używane stopnie / następna generacja", x, 569, rw - 252);
         label("Polyphonic MIDI uses one MPE member channel per voice (+/-48 semitones).",
               "Polifoniczne MIDI używa osobnego kanału MPE dla każdego głosu (+/-48 półtonów).", x, 684, rw);
     }

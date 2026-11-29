@@ -93,7 +93,7 @@ Wybierz główną kartę **Chords**. Skróty **Chord composer...** w Chord text 
 
 Originality, rytm zmian i Resolve działają przy następnym **New chords only** lub **New chords + melody**. Samo przesunięcie suwaka nie przepisuje istniejącej progresji. Zmianę rejestru lub sposobu układania głosów zastosujesz przez **Revoice** albo nową generację. Akordy wpisane ręcznie lub odczytane z pliku harmonii również można tutaj przestawić i wyeksportować.
 
-MIDI akordów zawiera dokładnie pokazane przewroty i pełne długości akordów. Nie stosuje Swing, Gate ani Fit to scale melodii. Zawsze używa zwykłego stroju **12-TET na kanale MIDI 1**, bez pitch bend i konfiguracji MPE — także przy włączonych mikrotonach lub MPE dla melodii. Odsłuch akordów używa osobnej wewnętrznej warstwy 12-TET, więc pitch bend/MPE melodii ich nie odstraja. **With chords / Play together dotyczy dźwięku wewnętrznego**: nuty akordów nie są dodawane do wyjścia MIDI melodii. Do instrumentu na innej ścieżce wyeksportuj je osobno.
+Eksport samych akordów zawiera pokazane przewroty i pełne długości nut w **12-TET na kanale MIDI 1**. Akordy zachowują własny rytm i strój także przy włączonym Swing, Gate, Fit to scale lub MPE dla melodii. Podczas odtwarzania melodii z akompaniamentem **With chords** włącza partię akordów, a **Chord MIDI output** wysyła jej nuty na kanale 16. Ten kanał jest dostępny, gdy melodia gra bez MPE.
 
 Generator progresji korzysta z reguł harmonicznych i losowania o prawdopodobieństwach zależnych od Originality. Układ przewrotów jest dobierany dla całej sekwencji, tak aby ograniczyć ruch głosów. Właściwe melodie nadal powstają przez pełny algorytm genetyczny z ustawieniami populacji, pokoleń, krzyżowania i mutacji z **Search**.
 
@@ -143,9 +143,12 @@ Przy włączonym **Micro**, **Import MIDI** zamienia pitch bend na początku ka�
 
 ## Synchronizacja i routing
 
-**Follow DAW** uruchamia i zatrzymuje frazę razem z transportem hosta oraz dopasowuje jej pozycję do pozycji utworu. Kliknięcie Play włącza brzmienie wewnętrzne i wyłącza Follow DAW. Bez Follow DAW możesz odsłuchiwać frazy niezależnie; tempo hosta nadal jest używane, jeśli host je udostępnia.
+**Follow DAW** i metrum hosta są włączone w nowej instancji. Transport Studio One ustala tempo i pozycję frazy. W **Komponuj → Sekcje** wybierz **Graj całość**, aby podążać za formą od początku projektu, albo **Graj sekcję**, aby zapętlić część. Lokalny przycisk Play konwencjonalnego banku Melodia włącza odsłuch wewnętrzny i wyłącza Follow DAW. Wtedy suwakiem tempa ustawiasz własny puls. W **Mikrotonowych** lokalny odsłuch przy zatrzymanym DAW zachowuje ustawienie synchronizacji.
 
-Do routingu na żywo utwórz drugi instrument i wybierz Genetic Composer jako źródło jego danych nutowych, jeśli Twoja wersja hosta udostępnia to źródło w selektorze wejścia instrumentu. Włącz monitorowanie odbiorcy i wyłącz **Internal sound** w generatorze. Nazwy i położenie tych opcji zależą od wersji Studio One/Studio Pro. Ten wariant połączenia wymaga jeszcze ręcznej weryfikacji w hostcie; eksport pliku MIDI nie zależy od routingu na żywo.
+1. Wstaw **Genetic Composer VST3** na pierwszą ścieżkę instrumentu. Wybierz frazę, włącz **Follow DAW** i wyłącz **Internal sound**.
+2. Na drugiej ścieżce wstaw instrument, np. Vital. Otwórz jej inspektor (F4), w polu wejścia wybierz instancję **Genetic Composer** i włącz **Monitor**. Zwykła melodia gra na kanale 1. Do nagrania nut uzbrój tę ścieżkę.
+3. Uruchom transport **Studio Pro**. Lokalny przycisk Play pod piano rollem przełącza generator na odsłuch wewnętrzny i wyłącza Follow DAW.
+4. Zaznacz obie ścieżki i wybierz **Store Track Preset**, aby ponownie wczytać instrumenty razem z routingiem. [Presety ścieżek w Studio Pro](https://fenderstudiopromanual.fender.com/en/Content/Editing_Topics/Track%20Presets.htm).
 
 Klawisze MIDI **48–59** wyzwalają warianty podczas trzymania klawisza. **60–127** transponują; 60 oznacza oryginalną wysokość. Nazwy oktaw mogą być inne w Studio One niż we wtyczce — kieruj się numerem MIDI.
 

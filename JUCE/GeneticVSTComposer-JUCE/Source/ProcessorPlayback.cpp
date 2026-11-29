@@ -84,14 +84,16 @@ void Processor::processBlockBypassed(juce::AudioBuffer<float>& audio, juce::Midi
     trigger = -1;
     transpose = 0;
     wasPlaying = false;
-    wasHostPlaying = false;
+    wasHostPlaying = hadHostPpq = false;
     microWasRunning = microWasHostPlaying = false;
     preview.store(false);
     chordPreview.store(false);
     heardChordPreview.store(false);
     audioChordPreview = false;
-    compositionRequested.store(false);
-    compositionSourceSelected.store(false);
+    if (cached.follow->load() <= 0.5f) {
+        compositionRequested.store(false);
+        compositionSourceSelected.store(false);
+    }
     compositionPlaying.store(false);
     audioCompositionMode = false;
     heardCompositionSection.store(-1);
@@ -158,7 +160,7 @@ void Processor::scheduleChordLayer(bool run, bool restart, double beat, double s
             stopChordLayer(sample, midi);
         return;
     }
-    const double position = std::fmod(std::max(0.0, beat), audioChords.length);
+    const double position = loopPosition(beat, audioChords.length);
     const bool chase = restart || !chordLayerPlaying || position + step * 0.5 < lastChordPhase;
     if (chase) {
         stopChordLayer(sample, midi);
@@ -229,6 +231,44 @@ double Processor::renderVoice(Voice& v, bool monitor, int sound, double step) no
                             : fundamental + 0.22 * std::sin(angle * 2.0);
     return v.gain * tone * 0.1;
 }
+Processor::HostTransport Processor::readHostTransport() noexcept {
+    HostTransport clock;
+    int signature = 0;
+    if (auto* head = getPlayHead()) {
+        if (const auto position = head->getPosition()) {
+            clock.playing = position->getIsPlaying();
+            if (const auto bpm = position->getBpm(); bpm && std::isfinite(*bpm) && *bpm > 0)
+                clock.bpm = *bpm;
+            if (const auto ppq = position->getPpqPosition(); ppq && std::isfinite(*ppq)) {
+                clock.hasPpq = true;
+                clock.ppq = clock.barAlignedPpq = *ppq;
+            }
+            if (const auto meter = position->getTimeSignature(); meter &&
+                meter->numerator >= 1 && meter->numerator <= 32 && meter->denominator >= 1 &&
+                meter->denominator <= 32 && (meter->denominator & (meter->denominator - 1)) == 0) {
+                signature = (meter->numerator << 8) | meter->denominator;
+                const double bar = meter->numerator * 4.0 / meter->denominator;
+                if (const auto start = position->getPpqPositionOfLastBarStart();
+                    clock.hasPpq && start && std::isfinite(*start) &&
+                    clock.ppq >= *start && clock.ppq - *start < bar) {
+                    // A time-signature change or project pickup can put the bar line off PPQ modulo bar.
+                    const auto count = position->getBarCount();
+                    const double barIndex = count ? double(*count) : std::round(*start / bar);
+                    const double aligned = barIndex * bar + (clock.ppq - *start);
+                    if (std::isfinite(aligned))
+                        clock.barAlignedPpq = aligned;
+                }
+            }
+            // JUCE standalone supplies a synthetic playhead with only sample/second timestamps.
+            // A host that only publishes play/stop remains identifiable after its first Play.
+            clock.available = hostHadTransport || clock.playing || clock.hasPpq || clock.bpm > 0 || signature > 0;
+        }
+    }
+    hostHadTransport = clock.available;
+    hostBpm.store(clock.bpm, std::memory_order_relaxed);
+    hostMeterSignature.store(signature, std::memory_order_relaxed);
+    return clock;
+}
 void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& midi) {
     juce::ScopedNoDenormals noDenormals;
     audio.clear();
@@ -236,12 +276,13 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
     const int samples = audio.getNumSamples();
     if (samples <= 0)
         return;
+    const auto host = readHostTransport();
     if (compositionSourceSelected.load() || audioCompositionMode) {
-        processCompositionBlock(audio, midi);
+        processCompositionBlock(audio, midi, host);
         return;
     }
     if (microtonalMode.load()) {
-        processMicrotonalBlock(audio, midi);
+        processMicrotonalBlock(audio, midi, host);
         return;
     }
     if (audioMicrotonalMode) {
@@ -293,32 +334,15 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
             audioRevision = pendingRevision;
         }
     }
-    double bpm = cached.tempo->load(), ppq = 0.0;
-    bool hostPlaying = false, hasPosition = false;
-    if (auto* head = getPlayHead())
-        if (auto position = head->getPosition()) {
-            if (auto b = position->getBpm())
-                if (std::isfinite(*b) && *b > 0)
-                    bpm = *b;
-            if (auto p = position->getPpqPosition()) {
-                ppq = *p;
-                hasPosition = std::isfinite(ppq);
-            }
-            if (auto signature = position->getTimeSignature()) {
-                hostNumerator.store(signature->numerator, std::memory_order_relaxed);
-                hostDenominator.store(signature->denominator, std::memory_order_relaxed);
-            } else {
-                hostNumerator.store(0, std::memory_order_relaxed);
-                hostDenominator.store(0, std::memory_order_relaxed);
-            }
-            hostPlaying = position->getIsPlaying();
-        }
-    bpm = juce::jlimit(20.0, 400.0, bpm);
+    const bool follow = cached.follow->load() > 0.5f && host.available;
+    const bool hostPlaying = host.playing;
+    const double bpm = follow && host.bpm > 0 ? host.bpm : cached.tempo->load();
     displayTempo.store(bpm);
     const double step = bpm / (60.0 * rate);
-    const bool follow = cached.follow->load() > 0.5f;
-    const bool hostJump =
-        follow && hostPlaying && hasPosition && (!wasHostPlaying || std::abs(ppq - expectedPpq) > step * 2.0);
+    const bool hasPosition = host.hasPpq;
+    const double ppq = cached.hostMeter->load() > 0.5f ? host.barAlignedPpq : host.ppq;
+    const bool hostJump = follow && hostPlaying && hasPosition &&
+                          (!wasHostPlaying || !hadHostPpq || std::abs(ppq - expectedPpq) > step * 2.0);
     // Chord audition is a local preview. Enabling Follow DAW returns to the melody.
     if (follow)
         chordPreview.store(false);
@@ -340,6 +364,7 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
         trigger = -1;
         transpose = 0;
     }
+    bool chaseMelody = false;
     bool restart = bankChanged || hostJump || follow != lastFollow || (regionChanged && !audioChordPreview);
     auto loopBounds = [this] {
         if (!audioChordPreview && audioRegion.enabled && audioRegion.slot == audioSelection) {
@@ -354,7 +379,6 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
     const bool monitor = cached.monitor->load() > 0.5f;
     const float volume = cached.volume->load();
     const int auditionSound = int(cached.auditionSound->load());
-    const double swingAmount = cached.swing->load();
     const bool quantise = cached.quantiseSwitch->load() > 0.5f;
     const bool accompany = cached.auditionChords->load() > 0.5f;
     const bool chordMidiRequested = cached.chordMidiOut->load() > 0.5f;
@@ -383,7 +407,7 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
             if (cached.capturePhrase->load() > 0.5f && message.isNoteOnOrOff() && captureEvents != nullptr) {
                 const auto index = captureWrite.load(std::memory_order_relaxed);
                 auto& event = (*captureEvents)[index % uint32_t(captureCapacity)];
-                const double clock = hasPosition ? ppq : expectedPpq;
+                const double clock = hasPosition ? host.ppq : captureClock;
                 event.ppq = clock + sample * step;
                 event.pitch = pitch;
                 event.velocity = message.isNoteOn() ? message.getVelocity() : 0;
@@ -474,21 +498,14 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
                                            : audioBank[slot];
             const auto bounds = loopBounds();
             phase = bounds.first + (!boundarySwitch && follow && hasPosition
-                                        ? std::fmod(std::max(0.0, ppq + sample * step),
-                                                    bounds.second - bounds.first)
+                                        ? loopPosition(ppq + sample * step, bounds.second - bounds.first)
                                         : 0.0);
             const bool scoped = !audioChordPreview && audioRegion.enabled && audioRegion.slot == audioSelection &&
                                 audioRegion.start < bounds.second;
             accompanimentBeat = scoped ? phase
-                                : follow && hasPosition ? std::max(0.0, ppq + sample * step) : 0.0;
+                                : follow && hasPosition ? ppq + sample * step : 0.0;
             nextNote = 0;
-            while (nextNote < activeClip.count &&
-                   (audioChordPreview
-                        ? activeClip.notes[nextNote].start
-                        : std::max(bounds.first,
-                                   renderedNote(activeClip.notes[nextNote], activeClip, 0, nextNote).start)) <
-                          phase - step * 0.5)
-                ++nextNote;
+            chaseMelody = run && follow && hasPosition && !boundarySwitch;
             restart = false;
         }
         loopBoundary = false;
@@ -522,17 +539,16 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
                     n.start = juce::jlimit(loopStart, loopEnd - 1.0e-9, n.start);
                     n.duration = std::min(n.duration, loopEnd - n.start);
                 }
-                const double start =
-                    regionLoop ? n.start : audioChordPreview
-                        ? raw.start
-                        : std::min(clip.length - 0.001, swingTime(raw.start, clip.grid, swingAmount));
-                if (start > phase + step * 0.5)
+                if (n.start > phase + step * 0.5)
                     break;
-                if (n.start >= phase - step * 1.5)
+                if (chaseMelody && n.start < phase)
+                    n.duration -= phase - n.start;
+                if (n.duration > 0 && (chaseMelody || n.start >= phase - step * 1.5))
                     noteOn(n, nextNote, sample, outputMidi);
                 ++nextNote;
             }
         }
+        chaseMelody = false;
         const bool chordOutput = monitor || (chordMidiRequested && outputMode != 2);
         scheduleChordLayer(run && chordOutput && accompany && !audioChordPreview, restartLayer, accompanimentBeat,
                            step, sample, outputMidi);
@@ -582,11 +598,13 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
     }
     heardChordLayer.store(chordLayerPlaying);
     chordBeat.store(wasPlaying && (audioChordPreview || chordLayerPlaying)
-                        ? std::fmod(audioChordPreview ? phase : accompanimentBeat, audioChords.length)
+                        ? loopPosition(audioChordPreview ? phase : accompanimentBeat, audioChords.length)
                         : -1.0);
     playing.store(wasPlaying);
     playBeat.store(wasPlaying ? phase : -1.0);
     expectedPpq = ppq + samples * step;
+    captureClock = (hasPosition ? host.ppq : captureClock) + samples * step;
+    hadHostPpq = hasPosition;
     wasHostPlaying = hostPlaying;
     lastFollow = follow;
     // Keep our preallocated work buffer. swapWith would donate its capacity

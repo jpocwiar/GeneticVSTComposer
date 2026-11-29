@@ -248,6 +248,9 @@ void Processor::getStateInformation(juce::MemoryBlock& dest) {
         state.setProperty("presetName", currentBankPreset, nullptr);
         state.addChild(microtonalStateLocked(), -1, nullptr);
         state.addChild(compositionStateLocked(), -1, nullptr);
+        if (compositionSourceSelected.load() && compositionArmed() && cached.follow->load() > 0.5f)
+            state.setProperty("followComposition", pendingComposition->loop ? pendingComposition->sectionIds[0] : -1,
+                              nullptr);
         state.setProperty("selected", selected.load(), nullptr);
         state.setProperty("harmony", juce::String(composer::harmonyText(customHarmony)), nullptr);
         state.setProperty("arrangementForm", arrangementForm, nullptr);
@@ -291,10 +294,16 @@ bool Processor::restore(const void* data, int size) {
     auto& restored = *restoredStorage;
     if (version >= 7 && !readCompositionState(state.getChildWithName("CompositionWorkspace"), restored.composition))
         return false;
+    const bool hasCompositionRoute = state.hasProperty("followComposition");
+    const int route = state.getProperty("followComposition", -1);
+    if (hasCompositionRoute && (route < -1 || restored.composition.sections.empty() ||
+                                route >= int(restored.composition.sections.size())))
+        return false;
     auto restoredMicroStorage = std::make_unique<MicrotonalWorkspace>();
     auto& restoredMicro = *restoredMicroStorage;
     const auto microState = state.getChildWithName("MicrotonalWorkspace");
-    if (!readMicrotonalState(microState, restoredMicro))
+    const int microSource = microState.getProperty("playbackSource", 0);
+    if (microSource < 0 || microSource > 2 || !readMicrotonalState(microState, restoredMicro))
         return false;
     int index = 0;
     for (const auto& child : state)
@@ -353,6 +362,10 @@ bool Processor::restore(const void* data, int size) {
         if (fit.isValid())
             fit.setProperty("value", 0.0f, nullptr);
     }
+    // Sessions written before these switches existed used a local clock and manual meter.
+    for (const auto* id : {"follow", "hostMeter"})
+        if (!parameterState.getChildWithProperty("id", id).isValid())
+            parameterState.appendChild(juce::ValueTree("PARAM", {{"id", id}, {"value", 0.0f}}), nullptr);
     if (!parameterState.getChildWithProperty("id", "auditionReverb").isValid())
         parameterState.appendChild(juce::ValueTree("PARAM", {{"id", "auditionReverb"}, {"value", 0.0f}}), nullptr);
     for (auto* parameter : getParameters())
@@ -375,8 +388,14 @@ bool Processor::restore(const void* data, int size) {
         microWorkspace = restoredMicro;
         microUndo.clear();
         microRedo.clear();
-        microPlaybackSource = 0;
+        microPlaybackSource.store(microSource);
+        microHostMuted.store(false);
         microtonalMode.store(bool(microState.getProperty("active", false)));
+        const bool armForm = hasCompositionRoute && !microtonalMode.load() && cached.follow->load() > 0.5f;
+        if (armForm)
+            rebuildCompositionScheduleLocked(route, true);
+        compositionRequested.store(armForm);
+        compositionSourceSelected.store(armForm);
         publishMicrotonalLocked();
         comparison = restoredComparison;
         comparisonAvailable.store(hasA);
@@ -456,6 +475,12 @@ juce::Result Processor::loadBank(const juce::File& file) {
         setBankPresetName(file.getFileNameWithoutExtension().substring(0, 80));
     return juce::Result::ok();
 }
+juce::MidiMessage Processor::midiTempo(bool follow, double localBpm) const {
+    const double host = hostBpm.load();
+    const double bpm = follow && host > 0 ? host : localBpm;
+    // SMF stores microseconds per quarter in three bytes. Playback follows host BPM directly.
+    return juce::MidiMessage::tempoMetaEvent(int(std::clamp(60000000.0 / bpm, 1.0, 16777215.0)));
+}
 juce::Result Processor::exportMidi(const juce::File& file) const {
     return exportClip(displayedClip(), file);
 }
@@ -471,7 +496,7 @@ juce::Result Processor::exportMelodyAndChords(const juce::File& file) const {
         return juce::Result::fail("Create a chord sequence before exporting melody and chords.");
     auto track = [&](const composer::Clip& clip, bool alreadyRendered, bool plain) {
         juce::MidiMessageSequence sequence;
-        sequence.addEvent(juce::MidiMessage::tempoMetaEvent(int(60000000.0 / tempo())));
+        sequence.addEvent(midiTempo(cached.follow->load() > 0.5f, cached.tempo->load()));
         sequence.addEvent(juce::MidiMessage::timeSignatureMetaEvent(clip.numerator, clip.denominator));
         addMusicalMeta(sequence, clip);
         appendClipMidi(sequence, clip, alreadyRendered, plain);
@@ -555,7 +580,7 @@ juce::Result Processor::exportClip(const composer::Clip& clip, const juce::File&
     if (clip.count == 0)
         return juce::Result::fail("This variation is empty.");
     juce::MidiMessageSequence sequence;
-    sequence.addEvent(juce::MidiMessage::tempoMetaEvent(int(60000000.0 / tempo())));
+    sequence.addEvent(midiTempo(cached.follow->load() > 0.5f, cached.tempo->load()));
     sequence.addEvent(juce::MidiMessage::timeSignatureMetaEvent(clip.numerator, clip.denominator));
     addMusicalMeta(sequence, clip);
     appendClipMidi(sequence, clip, alreadyRendered, plainMidi);

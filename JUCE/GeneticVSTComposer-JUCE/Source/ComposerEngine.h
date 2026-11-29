@@ -31,6 +31,7 @@ struct Clip {
 };
 using Bank = std::array<Clip, slotCount>;
 enum class RegionAction { Simplify, MoreMovement, Answer, Resolve };
+enum class PhraseAdjustment { Denser, Sparser, MoreSyncopation, LessSyncopation, MoreMovement, LessMovement };
 // Times are quarter-note beats. Qualities: major, minor, diminished, augmented,
 // dominant seventh, major seventh, minor seventh, suspended second/fourth.
 struct ChordEvent {
@@ -59,6 +60,8 @@ struct Settings {
     float density = 0.5f, diversity = 0.5f, syncopation = 0.25f;
     float tension = 0.15f, space = 0.15f, mutation = 0.35f;
     float dynamics = 0.5f, valence = 0.5f, arousal = 0.5f, weirdness = 0.1f;
+    // Negative retains the legacy Dynamics coupling for callers without the new control.
+    float motion = -1.0f;
     bool lockRhythm = false;
     uint32_t seed = 1;
     Harmony harmony;
@@ -139,6 +142,8 @@ int harmonicScale(int scale);
 // three, so 7/8 is 2+2+3.
 int metricLevel(double time, int numerator, int denominator);
 int snapPitch(int pitch, int root, int scale, int low = 0, int high = 127);
+// Nearest tone of the active custom chord, progression, or scale at this beat.
+int harmonicPitchTarget(int pitch, double beat, const Settings&);
 // Tunings give root-relative pitch classes a quarter-tone form. Inflections keep the selected
 // scale; maqam, blues and 24-EDO tunings bring their own.
 constexpr int tuningCount = 7;
@@ -162,6 +167,8 @@ std::string harmonyText(const Harmony& harmony);
 // Operates on unlocked note onsets in [start, end), preserving all other events.
 Clip transformRegion(const Clip& clip, double start, double end, RegionAction action,
                      const Settings& settings);
+// Deterministic, directional edits. Timing edits respect Keep rhythm / Melody on rhythm.
+Clip adjustPhrase(const Clip&, double start, double end, PhraseAdjustment, const Settings&, double amount = 0.5);
 // Retarget pitches to actual chord events, keeping timing, velocity, note count,
 // locks and clip metadata. Only unlocked onsets in [start, end) are editable.
 // Uses minimal pitch movement and contour costs; short passing notes may remain.

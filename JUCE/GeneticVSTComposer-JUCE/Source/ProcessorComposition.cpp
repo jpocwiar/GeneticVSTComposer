@@ -265,12 +265,11 @@ juce::Result Processor::createComposition() {
         section.name = juce::String::fromUTF8(names[index]);
         section.energy = energies[index];
         section.contrast = contrasts[index];
-        s.arousal = section.energy;
         section.melody =
             index == 0
                 ? source
-                : composer::developMotif(source, static_cast<composer::DevelopmentAction>(actions[index]), s,
-                                         uint32_t(seedGenerator.nextInt()));
+                : composer::developSection(source, static_cast<composer::DevelopmentAction>(actions[index]), s,
+                                           section.energy, section.contrast, uint32_t(seedGenerator.nextInt()));
         section.melody.favourite = false;
         section.harmony = sectionHarmony(customHarmony, section.melody.length);
         if (customHarmony.count && !section.harmony.count)
@@ -445,16 +444,12 @@ juce::Result Processor::developCompositionSection(int action) {
     const auto& section = composition.sections[size_t(index)];
     s.creative = creativeContextLocked();
     s.harmony = section.harmony;
-    s.arousal = section.energy;
-    s.density = std::clamp(s.density + (section.energy - 0.5f) * 0.5f, 0.0f, 1.0f);
-    s.mutation = std::clamp(0.2f + section.contrast * 0.7f, 0.0f, 1.0f);
-    s.tension = std::clamp(s.tension + section.contrast * 0.25f, 0.0f, 1.0f);
-    auto melody = composer::developMotif(section.melody, static_cast<composer::DevelopmentAction>(action), s,
-                                         uint32_t(seedGenerator.nextInt()));
+    auto melody = composer::developSection(section.melody, static_cast<composer::DevelopmentAction>(action), s,
+                                           section.energy, section.contrast, uint32_t(seedGenerator.nextInt()));
     if (s.harmony.count)
         melody = composer::adaptToHarmony(melody, 0, melody.length, s);
     // Lead into the following section without overwriting a locked ending.
-    if (index + 1 < int(composition.sections.size()) && melody.count && action != 3) {
+    if (section.contrast > 0 && index + 1 < int(composition.sections.size()) && melody.count && action != 3) {
         auto& ending = melody.notes[size_t(melody.count - 1)];
         const auto& next = composition.sections[size_t(index + 1)].melody;
         if (!ending.locked && next.count && std::abs(ending.pitch - next.notes[0].pitch) > 12) {
