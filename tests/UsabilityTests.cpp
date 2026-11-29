@@ -180,7 +180,7 @@ void runUsabilityTests() {
         auto range = scoped.playbackRegion();
         check(range.enabled && range.start == 2 && range.end == 4 && range.slot == scoped.selectedIndex(),
               "ruler selection did not automatically enable its playback loop");
-        check(findButton(juce::String::fromUTF8("Optymalizuj fragment")) != nullptr && allTime->isVisible(),
+        check(findButton(juce::String::fromUTF8("Zmień tylko tutaj")) != nullptr && allTime->isVisible(),
               "the main action and selection reset did not follow the ruler scope");
         editor->showWorkflowPage(5);
         check(micro->isVisible() && allTime->isVisible(), "changing workflow tabs hid the main controls");
@@ -197,7 +197,7 @@ void runUsabilityTests() {
         parameter(scoped, "searchPopulation", 16);
         parameter(scoped, "searchGenerations", 2);
         const auto before = scoped.bankSnapshot();
-        auto* optimise = findButton(juce::String::fromUTF8("Optymalizuj fragment"));
+        auto* optimise = findButton(juce::String::fromUTF8("Zmień tylko tutaj"));
         check(optimise && optimise->getBounds().getX() < findRoll()->getBounds().getX(),
               "range optimisation is not the main evolution action");
         optimise->onClick();

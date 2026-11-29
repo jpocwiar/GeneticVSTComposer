@@ -15,18 +15,6 @@ double swingTime(double time, double grid, double amount) {
     return pair + (offset <= grid ? offset * (1.0 + amount)
                                   : grid * (1.0 + amount) + (offset - grid) * (1.0 - amount));
 }
-bool samePlayback(const composer::Clip& a, const composer::Clip& b) {
-    if (a.length != b.length || a.grid != b.grid || a.count != b.count)
-        return false;
-    for (int i = 0; i < a.count; ++i) {
-        const auto& x = a.notes[i];
-        const auto& y = b.notes[i];
-        if (x.start != y.start || x.duration != y.duration || x.pitch != y.pitch ||
-            x.velocity != y.velocity || x.cents != y.cents)
-            return false;
-    }
-    return true;
-}
 constexpr int mpeBendRange = 48;
 // 14-bit pitch-wheel position for an offset in cents at a bend range in semitones.
 int bendPosition(double cents, int range) {

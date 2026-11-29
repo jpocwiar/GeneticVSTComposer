@@ -22,6 +22,8 @@ void VariationButton::setClip(const composer::Clip& c, bool active, bool showMic
     clip = c;
     selected = active;
     microtonal = showMicrotones;
+    setTitle(c.riffKey >= 0 ? noteName(48 + slot) + " " + interfaceText(composer::riffKeyName(c.riffKey), interfaceLanguage)
+                            : interfaceText("Variation ", interfaceLanguage) + juce::String(slot + 1));
     pin.setButtonText(c.favourite ? "*" : "+");
     pin.setColour(juce::TextButton::textColourOffId, c.favourite ? gold : muted);
     repaint();
@@ -74,18 +76,31 @@ void VariationButton::paintButton(juce::Graphics& g, bool, bool down) {
         g.setColour(tint.withAlpha(0.7f + energy * 0.25f));
         g.fillRoundedRectangle(bounds.getX() + 9, bounds.getY(), bounds.getWidth() - 18, 2, 1);
     }
-    g.setColour(selected ? accent : palette::text.withAlpha(0.8f));
-    g.setFont(font(11, true));
-    g.drawText(juce::String(slot + 1).paddedLeft('0', 2), 10, 6, 24, 18, juce::Justification::centredLeft);
-    g.setFont(font(9));
-    g.setColour(muted.withAlpha(0.8f));
-    const bool pl = interfaceLanguage == 1;
-    const char* familyText = clip.family == 0 ? (pl ? "Rozwinięcie" : "Development")
-                             : clip.family == 1 ? (pl ? "Odpowiedź" : "Response")
-                             : clip.family == 2 ? (pl ? "Kontrast" : "Contrast") : nullptr;
-    const auto family = familyText ? juce::String::fromUTF8(familyText) : noteName(48 + slot);
-    g.drawFittedText(family, 36, 6, std::max(20, getWidth() - 70), 18,
-                    juce::Justification::centredLeft, 1, 0.75f);
+    if (clip.riffKey >= 0) {
+        const auto key = noteName(48 + slot).dropLastCharacters(1);
+        const auto role = interfaceText(composer::riffKeyName(clip.riffKey), interfaceLanguage);
+        g.setColour(tint.withAlpha(selected ? .23f : .12f));
+        g.fillRoundedRectangle(8.f, 6.f, 27.f, 20.f, 4.f);
+        g.setColour(selected ? accent : teal);
+        g.setFont(font(13, true));
+        g.drawText(key, 8, 6, 27, 20, juce::Justification::centred);
+        g.setColour(palette::text);
+        g.setFont(font(14, true));
+        g.drawFittedText(role, 40, 5, std::max(20, getWidth() - (audible || queued ? 80 : 72)), 22,
+                         juce::Justification::centredLeft, 1, .8f);
+    } else {
+        g.setColour(selected ? accent : palette::text.withAlpha(0.8f));
+        g.setFont(font(11, true));
+        g.drawText(juce::String(slot + 1).paddedLeft('0', 2), 10, 6, 24, 18, juce::Justification::centredLeft);
+        g.setFont(font(9));
+        g.setColour(muted.withAlpha(0.8f));
+        const bool pl = interfaceLanguage == 1;
+        const char* familyText = clip.family == 0 ? (pl ? "Rozwinięcie" : "Development")
+                                 : clip.family == 1 ? (pl ? "Odpowiedź" : "Response")
+                                 : clip.family == 2 ? (pl ? "Kontrast" : "Contrast") : nullptr;
+        g.drawFittedText(familyText ? juce::String::fromUTF8(familyText) : noteName(48 + slot), 36, 6,
+                         std::max(20, getWidth() - 70), 18, juce::Justification::centredLeft, 1, .75f);
+    }
     if (audible || queued) {
         const float x = float(getWidth() - 37);
         g.setColour(tint.withAlpha(0.12f + energy * 0.15f));
@@ -392,6 +407,14 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     for (auto* b : {&generate, &evolve, &panic, &undo, &redo, &save, &load, &import, &exportBoth, &exportFile,
                     &help})
         addAndMakeVisible(*b);
+    addAndMakeVisible(buildFamily);
+    addAndMakeVisible(newRole);
+    buildFamily.setComponentID("build-riff-family");
+    newRole.setComponentID("replace-riff-role");
+    familyBass.setComponentID("riff-family-bass");
+    attach(familyBass, "familyBass");
+    buildFamily.onClick = [this] { processor.buildRiffFamily(); };
+    newRole.onClick = [this] { processor.buildRiffFamily(true); };
     addAndMakeVisible(play);
     addAndMakeVisible(drag);
     addAndMakeVisible(roll);
@@ -767,6 +790,14 @@ void Editor::applyInterfaceLanguage() {
     };
     text(generate, "Generate melody bank");
     text(evolve, "Evolve selected");
+    text(buildFamily, "Build family");
+    buildFamily.setTooltip(tr("Use this riff as theme C and replace unpinned keys with related parts."));
+    newRole.setTooltip(tr("Search again for this key only, with its matching bass."));
+    constexpr const char* bassLabels[]{"Bass off", "Chord roots", "Bass from riff"};
+    for (int i = 0; i < 3; ++i)
+        familyBass.changeItemText(i + 1, tr(bassLabels[i]));
+    familyBass.setSelectedItemIndex(int(processor.parameters.getRawParameterValue("familyBass")->load()),
+                                    juce::dontSendNotification);
     text(panic, "Stop all");
     text(undo, "Undo");
     text(redo, "Redo");
@@ -1016,8 +1047,7 @@ void Editor::paint(juce::Graphics& g) {
     label(g, "VARIATIONS", {mainX, 682, 150, 20}, true);
     g.setColour(muted);
     g.setFont(font(11));
-    g.drawText(tr("Select  /  Double-click to play  /  + to pin"), mainX + 145, 682, mainW - 145, 20,
-               juce::Justification::centredRight);
+
     label(g, "Reverb", {592, h - 53, 48, 22});
     label(g, "BPM", {730, h - 53, 34, 22});
     label(g, "Level", {844, h - 53, 34, 22});
@@ -1065,6 +1095,9 @@ void Editor::resized() {
     low.setBounds(32, 679, 116, 24);
     high.setBounds(154, 679, 116, 24);
     quality.setBounds(94, 711, 172, 28);
+    buildFamily.setBounds(x + 136, 677, 142, 28);
+    newRole.setBounds(x + 286, 677, 158, 28);
+    familyBass.setBounds(w - 176, 677, 152, 28);
     generate.setBounds(36, 748, 230, 28);
     evolve.setBounds(36, 782, 230, 28);
     searchDetails.setBounds(36, 812, 230, 24);
@@ -1362,7 +1395,7 @@ void Editor::updateCharacterControls() {
 }
 void Editor::updateSelectionControls() {
     const bool scoped = roll.hasTimeSelection();
-    evolve.setButtonText(tr(scoped ? "Optimise range" : "Evolve selected"));
+    evolve.setButtonText(tr(scoped ? "Change only here" : "Evolve selected"));
     evolve.setTooltip(tr(scoped
                             ? "Optimise unlocked notes in the selected range of this variation. Other notes and "
                               "variations stay unchanged. Undo restores the previous phrase."
@@ -1506,6 +1539,10 @@ void Editor::refresh() {
                                 region.end != roll.regionEnd());
     if (version != shownRevision || slot != shownSlot || tuningChanged || regionChanged) {
         auto bank = processor.bankSnapshot();
+        shownRiffKey = bank[slot].riffKey;
+        newRole.setButtonText(tr(shownRiffKey == 7 ? "New answer" : "New version"));
+        newRole.setVisible(!chordPage && !microPage && !compositionPage && shownRiffKey > 0);
+        familyBass.setVisible(!chordPage && !microPage && !compositionPage && shownRiffKey >= 0);
         for (int i = 0; i < 12; ++i)
             variants[i]->setClip(bank[i], i == slot, microtonal);
         const auto c = processor.displayedClip();
@@ -1518,12 +1555,16 @@ void Editor::refresh() {
         roll.setReference(processor.comparisonClip(), processor.hasComparison());
         roll.setHarmony(processor.harmonySnapshot());
         const auto draftDescription = processor.draftDescription();
+        const auto slotName = shownRiffKey >= 0
+                                  ? noteName(48 + slot).dropLastCharacters(1) + "  /  " +
+                                        tr(composer::riffKeyName(shownRiffKey))
+                                  : tr("Variation ") + juce::String(slot + 1).paddedLeft('0', 2);
         phraseTitle.setText(draft ? (draftDescription.startsWith("Arrangement")
                                          ? tr("PREVIEW / Arrangement")
                                          : draftDescription.startsWith("Combined phrase:")
                                              ? tr("PREVIEW / Combined phrase")
                                              : tr("PREVIEW / ") + tr(draftDescription.upToFirstOccurrenceOf(" / ", false, false)))
-                                  : tr("Variation ") + juce::String(slot + 1).paddedLeft('0', 2),
+                                  : slotName,
                             juce::dontSendNotification);
         phraseTitle.setTooltip(draft ? tr(processor.draftDescription()) : juce::String());
         phraseTitle.setColour(juce::Label::textColourId, draft ? gold : text);
@@ -1722,6 +1763,10 @@ void Editor::refreshDisplay() {
     generate.setButtonText(busy ? tr("Cancel search  ") +
                                       juce::String(int(processor.generationProgress() * 100)) + "%"
                                 : tr("Generate melody bank"));
+    buildFamily.setEnabled(!busy && !processor.hasDraft());
+    newRole.setEnabled(!busy && !processor.hasDraft());
+    newRole.setVisible(!chordPage && !microPage && !compositionPage && shownRiffKey > 0);
+    familyBass.setVisible(!chordPage && !microPage && !compositionPage && shownRiffKey >= 0);
     evolve.setEnabled(!busy && !processor.hasDraft());
     updateSelectionControls();
     generate.setEnabled(busy || !processor.hasDraft());

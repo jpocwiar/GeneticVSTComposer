@@ -23,7 +23,8 @@ composer::Note Processor::renderedNote(composer::Note n, const composer::Clip& c
         const double following = index + 1 < clip.count
                                      ? swingTime(clip.notes[index + 1].start, clip.grid, swing) - 0.001
                                      : clip.length - 0.001;
-        n.start = following > previous ? std::clamp(n.start + shift, previous, following) : n.start;
+        if (!(clip.riffKey >= 0 && index == 0 && n.start == 0))
+            n.start = following > previous ? std::clamp(n.start + shift, previous, following) : n.start;
         n.velocity = std::clamp(n.velocity + int(std::lround((unit() * 2.0 - 1.0) * humanize * 24.0)), 1, 127);
     }
     n.start = std::min(n.start, clip.length - 0.001);
@@ -49,7 +50,15 @@ void Processor::releaseVoice(int pitch, int sample, juce::MidiBuffer& midi) {
     v.sourceIndex = -1;
     v.target = 0;
 }
+void Processor::stopBass(int sample, juce::MidiBuffer& midi) {
+    if (bassMidiNote >= 0)
+        midi.addEvent(juce::MidiMessage::noteOff(15, bassMidiNote), sample);
+    bassMidiNote = -1;
+    bassVoice.on = false;
+    bassVoice.target = 0;
+}
 void Processor::allOff(int sample, juce::MidiBuffer& midi) {
+    stopBass(sample, midi);
     for (int p = 0; p < 128; ++p)
         if (voices[p].on)
             releaseVoice(p, sample, midi);
@@ -79,6 +88,7 @@ void Processor::processBlockBypassed(juce::AudioBuffer<float>& audio, juce::Midi
     chordLayerPlaying = false;
     channelNotes = {};
     outputConfigured = false;
+    familyLatch.store(false);
     heldTriggers = {};
     heldTranspose = {};
     trigger = -1;
@@ -114,8 +124,9 @@ void Processor::noteOnTuned(const composer::Note& n, double cents, int sourceInd
         // An idle member channel with the oldest release tail; shared only when all are busy.
         channel = 2;
         for (int candidate = 3; candidate <= 16; ++candidate)
-            if (std::make_pair(channelNotes[size_t(candidate)] > 0, channelUse[size_t(candidate)]) <
-                std::make_pair(channelNotes[size_t(channel)] > 0, channelUse[size_t(channel)]))
+            if ((candidate != 15 || activeClip.riffKey < 0 || audioCompositionMode || audioMicrotonalMode) &&
+                std::make_pair(channelNotes[size_t(candidate)] > 0, channelUse[size_t(candidate)]) <
+                    std::make_pair(channelNotes[size_t(channel)] > 0, channelUse[size_t(channel)]))
                 channel = candidate;
     }
     ++channelNotes[size_t(channel)];
@@ -324,6 +335,15 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
                                         cached.quantiseSwitch->load() > 0.5f &&
                                         selected.load() != audioSelection;
             bankChanged = audioSelection >= 0 && !switchingLater && !samePlayback(activeClip, nextClip);
+            const int bassIndex = audioCompare   ? composer::slotCount
+                                  : nextHasDraft ? composer::slotCount + 1
+                                                 : slot;
+            if (!switchingLater && !audioChordPreview && nextClip.riffKey >= 0) {
+                for (int k = 0; k < 2; ++k)
+                    bankChanged |= !samePlayback(activeBass[k], (*pendingBass)[bassIndex][k]);
+            }
+            if (pendingFamilyAudio)
+                *audioBass = *pendingBass;
             audioBank = pendingBank;
             audioComparison = pendingComparison;
             audioDraft = pendingDraft;
@@ -353,6 +373,7 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
     }
     const bool panicNow = panicRequested.exchange(false);
     if (panicNow) {
+        familyLatch.store(false);
         allOff(0, outputMidi);
         stopChordLayer(0, outputMidi);
         for (int channel = 1; channel <= (outputMode == 2 ? 16 : 1); ++channel) {
@@ -393,6 +414,7 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
         bool restartLayer = (sample == 0 && chordsChanged) ||
                             (loopBoundary && !audioChordPreview && audioRegion.enabled &&
                              audioRegion.slot == audioSelection);
+        const int priorTranspose = transpose;
         while (incoming != end && (*incoming).samplePosition <= sample) {
             const auto event = *incoming;
             ++incoming;
@@ -414,13 +436,16 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
                 captureWrite.store(index + 1, std::memory_order_release);
             } else if (pitch >= 48 && pitch < 60) {
                 const int slot = pitch - 48;
-                heldTriggers[slot] = message.isNoteOn();
+                heldTriggers[slot] = audioBank[slot].riffKey < 0 && message.isNoteOn();
                 if (message.isNoteOn()) {
-                    trigger = slot;
+                    const bool family = audioBank[slot].riffKey >= 0;
+                    familyLatch.store(family);
+                    trigger = family ? -1 : slot;
                     selected.store(slot);
                     compareRequested.store(false);
                     chordPreview.store(false);
-                    restart = true;
+                    if (!family || !quantise || !wasPlaying || slot == audioSelection)
+                        restart = true;
                 } else if (trigger == slot) {
                     trigger = -1;
                     for (int i = 11; i >= 0; --i)
@@ -446,6 +471,7 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
             } else if (message.isAllNotesOff() || message.isAllSoundOff()) {
                 allOff(sample, outputMidi);
                 stopChordLayer(sample, outputMidi);
+                familyLatch.store(false);
                 trigger = -1;
                 heldTriggers = {};
                 heldTranspose = {};
@@ -465,7 +491,7 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
         // A UI request may arrive after the bank exchange or while its lock is busy.
         // Wait for the first published chord clip rather than briefly playing the melody.
         const bool run = !panicNow && (!wantsChords || audioChords.count > 0) &&
-                         (follow ? hostPlaying : (previewOn || trigger >= 0));
+                         (follow ? hostPlaying : (previewOn || trigger >= 0 || familyLatch.load()));
         const bool requestedChords = wantsChords && previewOn && audioChords.count > 0;
         const bool sourceChanged = requestedChords != audioChordPreview;
         const int requestedOutput = requestedChords ? 0 : melodyOutput;
@@ -496,6 +522,13 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
                          : audioCompare    ? audioComparison
                          : requestedDraft  ? audioDraft
                                            : audioBank[slot];
+            if (activeClip.riffKey >= 0 && !audioChordPreview) {
+                const int index = audioCompare     ? composer::slotCount
+                                  : requestedDraft ? composer::slotCount + 1
+                                                   : slot;
+                activeBass = (*audioBass)[index];
+            }
+            nextBass = 0;
             const auto bounds = loopBounds();
             phase = bounds.first + (!boundarySwitch && follow && hasPosition
                                         ? loopPosition(ppq + sample * step, bounds.second - bounds.first)
@@ -527,6 +560,13 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
                             [&](const juce::MidiMessage& m) { outputMidi.addEvent(m, sample); });
             outputConfigured = true;
         }
+        const bool retune = run && clip.riffKey >= 0 && priorTranspose != transpose;
+        if (retune) {
+            allOff(sample, outputMidi);
+            nextNote = 0;
+            nextBass = 0;
+            chaseMelody = true;
+        }
         if (run) {
             while (nextNote < clip.count) {
                 const auto& raw = clip.notes[nextNote];
@@ -548,11 +588,41 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
                 ++nextNote;
             }
         }
+        const int bassMode =
+            run && !audioChordPreview && clip.riffKey >= 0 ? int(cached.familyBass->load()) : 0;
+        const bool chaseBass = chaseMelody || lastBassMode != bassMode || restartLayer;
+        if (lastBassMode != bassMode || (bassVoice.on && bassVoice.remaining <= 1e-9))
+            stopBass(sample, outputMidi);
+        if (chaseBass)
+            nextBass = 0;
+        lastBassMode = bassMode;
+        if (bassMode > 0) {
+            const auto& part = activeBass[bassMode - 1];
+            while (nextBass < part.count) {
+                auto n = renderedNote(part.notes[nextBass], part, transpose, nextBass);
+                if (n.start > phase + step * .5)
+                    break;
+                ++nextBass;
+                const double remaining = std::min(n.start + n.duration, loopEnd) - phase;
+                if (remaining <= 0 || (!chaseBass && n.start < phase - step * 1.5))
+                    continue;
+                stopBass(sample, outputMidi);
+                bassMidiNote = n.pitch;
+                bassVoice.on = true;
+                bassVoice.remaining = remaining;
+                bassVoice.target = n.velocity / 127.;
+                bassVoice.increment = phaseIncrements[n.pitch];
+                if (outputMode == 2)
+                    outputMidi.addEvent(juce::MidiMessage::pitchWheel(15, 8192), sample);
+                outputMidi.addEvent(juce::MidiMessage::noteOn(15, n.pitch, juce::uint8(n.velocity)), sample);
+            }
+        }
         chaseMelody = false;
         const bool chordOutput = monitor || (chordMidiRequested && outputMode != 2);
         scheduleChordLayer(run && chordOutput && accompany && !audioChordPreview, restartLayer, accompanimentBeat,
                            step, sample, outputMidi);
-        double signal = 0.0;
+        double signal =
+            (bassVoice.on || bassVoice.gain > .00005) ? .82 * renderVoice(bassVoice, monitor, 0, step) : 0.;
         for (int p = 0; p < 128; ++p) {
             // A released voice below the tail threshold no longer changes the mix.
             if (voices[p].on || voices[p].gain > 0.00005)
@@ -590,6 +660,7 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
                     accompanimentBeat = phase;
                 }
                 nextNote = 0;
+                nextBass = 0;
                 loopBoundary = true;
                 if (cached.evolveEachLoop->load() > 0.5f)
                     evolveLoopRequested.store(true, std::memory_order_release);

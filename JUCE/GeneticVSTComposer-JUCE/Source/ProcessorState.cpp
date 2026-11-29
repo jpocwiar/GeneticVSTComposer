@@ -13,6 +13,8 @@ juce::ValueTree clipState(const composer::Clip& c, const char* type) {
     clip.setProperty("denominator", c.denominator, nullptr);
     clip.setProperty("favourite", c.favourite, nullptr);
     clip.setProperty("seed", juce::int64(c.seed), nullptr);
+    if (c.riffKey >= 0)
+        clip.setProperty("riffKey", c.riffKey, nullptr);
     if (c.family >= 0)
         clip.setProperty("family", c.family, nullptr);
     if (c.groupCount > 0) {
@@ -65,6 +67,7 @@ bool readClipState(const juce::ValueTree& child, composer::Clip& c) {
     c.denominator = child.getProperty("denominator", 4);
     c.favourite = child.getProperty("favourite", false);
     c.seed = uint32_t(juce::int64(child.getProperty("seed", 0)));
+    c.riffKey = int(child.getProperty("riffKey", -1));
     c.family = juce::jlimit(-1, 2, int(child.getProperty("family", -1)));
     if (child.hasProperty("groups")) {
         std::string error;
@@ -482,7 +485,8 @@ juce::MidiMessage Processor::midiTempo(bool follow, double localBpm) const {
     return juce::MidiMessage::tempoMetaEvent(int(std::clamp(60000000.0 / bpm, 1.0, 16777215.0)));
 }
 juce::Result Processor::exportMidi(const juce::File& file) const {
-    return exportClip(displayedClip(), file);
+    const auto clip = displayedClip();
+    return exportClip(clip, file, false, false, &clip);
 }
 juce::Result Processor::exportChordMidi(const juce::File& file) const {
     return exportClip(chordClipSnapshot(), file, true, true);
@@ -500,6 +504,8 @@ juce::Result Processor::exportMelodyAndChords(const juce::File& file) const {
         sequence.addEvent(juce::MidiMessage::timeSignatureMetaEvent(clip.numerator, clip.denominator));
         addMusicalMeta(sequence, clip);
         appendClipMidi(sequence, clip, alreadyRendered, plain);
+        if (!alreadyRendered)
+            appendRiffBassMidi(sequence, clip, 0, clip.length);
         auto end = juce::MidiMessage::endOfTrack();
         end.setTimeStamp(clip.length * 960);
         sequence.addEvent(end);
@@ -527,7 +533,27 @@ juce::Result Processor::exportMidiRange(const juce::File& file, double start, do
         n.duration = finish - begin;
         result.notes[result.count++] = n;
     }
-    return exportClip(result, file, true);
+    return exportClip(result, file, true, false, &source, start);
+}
+void Processor::appendRiffBassMidi(juce::MidiMessageSequence& seq, const composer::Clip& clip, double start,
+                                   double end) const {
+    const int mode = int(cached.familyBass->load());
+    if (!mode || clip.riffKey < 0)
+        return;
+    composer::Settings s;
+    {
+        std::lock_guard<std::mutex> lock(documentMutex);
+        s = bassSettingsLocked();
+    }
+    const auto part = composer::riffBass(clip, s, mode == 1);
+    for (int i = 0; i < part.count; ++i) {
+        const auto n = renderedNote(part.notes[i], part, 0, i);
+        const double a = std::max(start, n.start), b = std::min(end, n.start + n.duration);
+        if (b <= a)
+            continue;
+        seq.addEvent(juce::MidiMessage::noteOn(15, n.pitch, juce::uint8(n.velocity)), (a - start) * 960);
+        seq.addEvent(juce::MidiMessage::noteOff(15, n.pitch), (b - start) * 960);
+    }
 }
 void Processor::appendClipMidi(juce::MidiMessageSequence& sequence, const composer::Clip& clip,
                                bool alreadyRendered, bool plainMidi) const {
@@ -544,7 +570,8 @@ void Processor::appendClipMidi(juce::MidiMessageSequence& sequence, const compos
         if (output == 2) {
             channel = 2;
             for (int candidate = 3; candidate <= 16; ++candidate)
-                if (channelEnd[size_t(candidate)] < channelEnd[size_t(channel)])
+                if ((candidate != 15 || clip.riffKey < 0) &&
+                    channelEnd[size_t(candidate)] < channelEnd[size_t(channel)])
                     channel = candidate;
             channelEnd[size_t(channel)] = n.start + n.duration;
         }
@@ -576,7 +603,8 @@ juce::Result Processor::writeMidiFile(const juce::File& file, const juce::MidiMe
                : juce::Result::fail("Could not write MIDI file.");
 }
 juce::Result Processor::exportClip(const composer::Clip& clip, const juce::File& file, bool alreadyRendered,
-                                   bool plainMidi) const {
+                                   bool plainMidi, const composer::Clip* bassSource,
+                                   double rangeStart) const {
     if (clip.count == 0)
         return juce::Result::fail("This variation is empty.");
     juce::MidiMessageSequence sequence;
@@ -584,6 +612,8 @@ juce::Result Processor::exportClip(const composer::Clip& clip, const juce::File&
     sequence.addEvent(juce::MidiMessage::timeSignatureMetaEvent(clip.numerator, clip.denominator));
     addMusicalMeta(sequence, clip);
     appendClipMidi(sequence, clip, alreadyRendered, plainMidi);
+    if (bassSource)
+        appendRiffBassMidi(sequence, *bassSource, rangeStart, rangeStart + clip.length);
     auto end = juce::MidiMessage::endOfTrack();
     end.setTimeStamp(clip.length * 960);
     sequence.addEvent(end);

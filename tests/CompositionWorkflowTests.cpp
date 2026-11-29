@@ -40,6 +40,158 @@ bool samePhrase(const composer::Clip& a, const composer::Clip& b) {
             return false;
     return true;
 }
+void testRiffFamily() {
+    auto p = std::make_unique<Processor>();
+    auto source = phrase(12);
+    source.numerator = 5;
+    source.length = 5;
+    source.notes[0].locked = false;
+    source.groups = {3, 2};
+    source.groupCount = 2;
+    source.groupUnit = 4;
+    p->setClip(3, source);
+    p->selectClip(3);
+    p->toggleFavourite(10);
+    const auto pinned = p->bankSnapshot()[10];
+    parameter(*p, "quality", 0);
+    const auto wait = [&] {
+        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (p->isGenerating() && std::chrono::steady_clock::now() < limit)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        check(!p->isGenerating(), "family search timed out");
+    };
+    p->buildRiffFamily();
+    wait();
+    auto bank = std::make_unique<composer::Bank>(p->bankSnapshot());
+    check(p->selectedIndex() == 0 && samePhrase((*bank)[0], source), "accepted theme was changed");
+    check(samePhrase((*bank)[10], pinned) && (*bank)[10].favourite, "pinned key overwritten");
+    for (int i = 0; i < 12; ++i)
+        if (i != 10)
+            check((*bank)[i].riffKey == i && (*bank)[i].count && (*bank)[i].notes[0].start == 0,
+                  "missing role or downbeat");
+    for (int i = 0; i < source.count && source.notes[i].start < 3; ++i)
+        check(sameNote((*bank)[1].notes[i], source.notes[i]), "ending changed the first group");
+    check((*bank)[3].groups[0] == 2 && (*bank)[3].groups[1] == 3, "5/4 did not change from 3+2 to 2+3");
+    check((*bank)[3].count == source.count, "regroup lost attacks");
+    for (int i = 0; i < source.count; ++i)
+        check((*bank)[3].notes[i].pitch == source.notes[i].pitch, "regroup changed the tune");
+    check((*bank)[2].count < source.count && (*bank)[9].count < source.count,
+          "sparse roles kept all attacks");
+    const auto& call = (*bank)[5];
+    const auto& answer = (*bank)[7];
+    if (call.count >= 3 && answer.count >= 3)
+        for (int i = 0; i < 3; ++i)
+            check(std::abs(answer.notes[i].start -
+                           (call.notes[call.count - 3 + i].start - call.notes[call.count - 3].start)) < 1.e-9,
+                  "the answer lost the rhythm at the end of the call");
+    composer::Settings harmony;
+    std::string error;
+    check(composer::parseHarmony("Cm:3 Fm:2", harmony.harmony, error), "bass harmony setup");
+    const auto roots = composer::riffBass((*bank)[0], harmony, true);
+    check(roots.count == 2 && roots.notes[0].pitch % 12 == 0 && roots.notes[1].pitch % 12 == 5 &&
+              roots.notes[1].start == 3,
+          "root bass missed the 3+2 chord change");
+    p->selectClip(7);
+    p->buildRiffFamily(true);
+    p->cancelGeneration();
+    wait();
+    check(samePhrase((*bank)[7], p->selectedClip()), "cancel changed the answer");
+    p->selectClip(7);
+    p->buildRiffFamily(true);
+    wait();
+    const auto revised = std::make_unique<composer::Bank>(p->bankSnapshot());
+    for (int i = 0; i < 12; ++i)
+        if (i != 7)
+            check(samePhrase((*bank)[i], (*revised)[i]), "new answer changed another key");
+    check(!samePhrase((*bank)[7], (*revised)[7]), "answer was not regenerated");
+    p->undo();
+    check(samePhrase(p->selectedClip(), (*bank)[7]), "undo lost the previous answer");
+    p->redo();
+    check(samePhrase(p->selectedClip(), (*revised)[7]), "redo lost the new answer");
+    auto lockedAnswer = p->selectedClip();
+    auto& kept = lockedAnswer.notes[lockedAnswer.count - 1];
+    kept.pitch = 77;
+    kept.velocity = 72;
+    kept.locked = true;
+    p->setClip(7, lockedAnswer);
+    p->buildRiffFamily(true);
+    wait();
+    const auto withEdit = p->selectedClip();
+    check(std::any_of(withEdit.notes.begin(), withEdit.notes.begin() + withEdit.count,
+                      [&](const auto& note) { return sameNote(note, kept); }),
+          "regenerating a role lost its hand-edited locked note");
+    juce::MemoryBlock state;
+    p->getStateInformation(state);
+    p = std::make_unique<Processor>();
+    p->setStateInformation(state.getData(), int(state.getSize()));
+    const auto loaded = p->selectedClip();
+    const auto& saved = withEdit;
+    check(loaded.riffKey == 7 && p->selectedIndex() == 7 && loaded.count == saved.count,
+          "family key restore");
+    for (int i = 0; i < loaded.count; ++i) {
+        const auto& a = loaded.notes[i];
+        const auto& b = saved.notes[i];
+        check(std::abs(a.start - b.start) < 1.e-9 && std::abs(a.duration - b.duration) < 1.e-9 &&
+                  a.pitch == b.pitch && a.velocity == b.velocity && a.locked == b.locked &&
+                  a.cents == b.cents,
+              "family note restore");
+    }
+    parameter(*p, "follow", 0);
+    parameter(*p, "quantiseSwitch", 0);
+    parameter(*p, "snap", 0);
+    p->prepareToPlay(48000, 128);
+    juce::AudioBuffer<float> audio(2, 128);
+    juce::MidiBuffer midi;
+    midi.ensureSize(16384);
+    p->processBlock(audio, midi);
+    midi.clear(); // consume restore panic
+    midi.addEvent(juce::MidiMessage::noteOn(1, 55, juce::uint8(95)), 0);
+    midi.addEvent(juce::MidiMessage::noteOff(1, 55), 4);
+    int bass = -1, melody = -1;
+    {
+        composertest::AllocationGuard guard;
+        p->processBlock(audio, midi);
+        check(guard.count() == 0, "family playback allocated in audio callback");
+    }
+    for (const auto e : midi) {
+        const auto m = e.getMessage();
+        if (m.isNoteOn() && m.getChannel() == 15)
+            bass = m.getNoteNumber();
+        if (m.isNoteOn() && m.getChannel() == 1)
+            melody = m.getNoteNumber();
+    }
+    check(p->isPlaying() && p->audibleIndex() == 7 && bass >= 0 && melody >= 0,
+          "latched answer did not play with bass");
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::noteOn(1, 62, juce::uint8(90)), 0);
+    p->processBlock(audio, midi);
+    bool movedBass = false, movedMelody = false;
+    for (const auto e : midi) {
+        const auto m = e.getMessage();
+        movedBass |= m.isNoteOn() && m.getChannel() == 15 && m.getNoteNumber() == bass + 2;
+        movedMelody |= m.isNoteOn() && m.getChannel() == 1 && m.getNoteNumber() == melody + 2;
+    }
+    check(movedBass && movedMelody, "live transpose did not move both sounding parts");
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::noteOn(1, 48, juce::uint8(90)), 0);
+    p->processBlock(audio, midi);
+    check(p->audibleIndex() == 0, "C did not return to theme");
+    p->setPreview(false);
+    midi.clear();
+    p->processBlock(audio, midi);
+    check(!p->isPlaying(), "latched family did not stop");
+    juce::TemporaryFile exported(".mid");
+    check(p->exportMidi(exported.getFile()).wasOk(), "family MIDI export");
+    juce::FileInputStream input(exported.getFile());
+    juce::MidiFile file;
+    check(file.readFrom(input), "family MIDI read");
+    bool exportedBass = false;
+    for (int i = 0; i < file.getTrack(0)->getNumEvents(); ++i) {
+        const auto& m = file.getTrack(0)->getEventPointer(i)->message;
+        exportedBass |= m.isNoteOn() && m.getChannel() == 15;
+    }
+    check(exportedBass, "family bass missing in MIDI file");
+}
 void testDocument() {
     auto p = std::make_unique<Processor>();
     const auto source = phrase();
@@ -189,6 +341,7 @@ void testLongExportAndPlayback() {
 }
 } // namespace
 void runCompositionWorkflowTests() {
+    testRiffFamily();
     testDocument();
     testLongExportAndPlayback();
 }

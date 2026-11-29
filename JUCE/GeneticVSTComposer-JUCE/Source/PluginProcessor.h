@@ -3,6 +3,7 @@
 #include "ComposerEngine.h"
 #include "CompositionTools.h"
 #include "MicrotonalEngine.h"
+#include "RiffFamily.h"
 #include "reverbcore/Fdn.hpp"
 #include <JuceHeader.h>
 #include <deque>
@@ -72,6 +73,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     };
     CompositionWorkspace compositionSnapshot() const;
     void generateCreativeBank(bool evolve = false);
+    void buildRiffFamily(bool selectedRoleOnly = false);
     juce::Result setCompositionRole(int);
     juce::Result setMotifIdentity(float);
     juce::Result setContextAmount(float);
@@ -203,7 +205,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     static juce::StringArray extendedScaleNames();
     composer::SearchBudget configuredSearchBudget() const;
     juce::String searchDescription() const;
-    bool previewRequested() const { return preview.load(); }
+    bool previewRequested() const { return preview.load() || familyLatch.load(); }
     bool isPlaying() const { return playing.load(); }
     double playPosition() const { return playBeat.load(); }
     double tempo() const { return displayTempo.load(); }
@@ -267,6 +269,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     juce::String bankPresetName() const;
     void setBankPresetName(const juce::String&);
     void panic() {
+        familyLatch.store(false);
         panicRequested.store(true);
         compositionRequested.store(false);
         preview.store(false);
@@ -281,6 +284,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     float param(const char* id) const { return parameters.getRawParameterValue(id)->load(); }
     // Audio-thread reads use pointers taken once. APVTS lookup walks a string map.
     struct CachedParameters {
+        std::atomic<float>* familyBass = nullptr;
         std::atomic<float>* swing = nullptr;
         std::atomic<float>* gate = nullptr;
         std::atomic<float>* snap = nullptr;
@@ -325,10 +329,15 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
         bool selectBest = false;
         int regionSlot = -1;
         bool aiIdeas = false;
+        int familyTarget = -2; // -2 ordinary search, -1 whole family, otherwise a single key.
+        int familySource = 0;
+        composer::Clip call;
+        std::array<bool, composer::slotCount> familyPinned{};
     };
     void beginSearch(bool evolve, bool overHarmony, bool regionOnly, double start = 0, double end = 0);
     void performSearch(SearchJob);
     void submitSearch(SearchJob);
+    void performRiffSearch(const SearchJob&);
     void performAiSearch(const SearchJob&);
     void performMicrotonalSearch(const SearchJob&);
     void commitMicrotonalSearchLocked(const SearchJob&, const microtonal::Settings&, const microtonal::Clip& chords,
@@ -372,12 +381,15 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     bool applyMicrotonalHostMeterLocked();
     juce::MidiMessage midiTempo(bool follow, double localBpm) const;
     bool selectBestOnFinish = false;
+    void appendRiffBassMidi(juce::MidiMessageSequence&, const composer::Clip&, double start,
+                            double end) const;
     void appendClipMidi(juce::MidiMessageSequence&, const composer::Clip&, bool alreadyRendered,
                         bool plainMidi) const;
     juce::Result writeMidiFile(const juce::File&, const juce::MidiMessageSequence&,
                                const juce::MidiMessageSequence*) const;
     juce::Result exportClip(const composer::Clip&, const juce::File&, bool alreadyRendered = false,
-                            bool plainMidi = false) const;
+                            bool plainMidi = false, const composer::Clip* bassSource = nullptr,
+                            double rangeStart = 0) const;
     composer::VoicingSettings voicingSettings() const;
     mutable std::mutex documentMutex;
     CompositionWorkspace composition;
@@ -500,6 +512,16 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     juce::SpinLock exchangeLock;
     PlaybackRegion pendingRegion, audioRequestedRegion, audioRegion;
     uint64_t pendingRegionSerial = 0, audioRegionSerial = 0;
+    using BassPair = std::array<composer::Clip, 2>;
+    using BassBank = std::array<BassPair, composer::slotCount + 2>; // plus comparison A and draft
+    // Build into scratch under documentMutex; audio never waits for the bass arranger.
+    std::unique_ptr<BassBank> bassScratch = std::make_unique<BassBank>(),
+                              pendingBass = std::make_unique<BassBank>(),
+                              audioBass = std::make_unique<BassBank>();
+    bool pendingFamilyAudio = false;
+    BassPair activeBass;
+    composer::Settings bassSettingsLocked() const;
+    int bassRoot = -1, bassScale = -1, bassProgression = -1;
     composer::Bank pendingBank, audioBank;
     composer::Clip pendingComparison, pendingDraft, audioComparison, audioDraft, activeClip;
     composer::Clip pendingChords, audioChords;
@@ -528,6 +550,10 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     void releaseMicroVoice(int index, int sample, juce::MidiBuffer&);
     void startMicroVoice(const microtonal::Clip&, const microtonal::Event&, int sourceIndex, int sample,
                          juce::MidiBuffer&);
+    Voice bassVoice;
+    int bassMidiNote = -1, nextBass = 0, lastBassMode = 0;
+    std::atomic<bool> familyLatch{false};
+    void stopBass(int, juce::MidiBuffer&);
     std::array<Voice, 128> voices{};
     // Internal accompaniment has independent voices: melody pitch bend/MPE can never detune it.
     std::array<Voice, 128> chordVoices{};

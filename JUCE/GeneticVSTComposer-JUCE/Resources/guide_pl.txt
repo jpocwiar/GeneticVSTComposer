@@ -9,7 +9,11 @@ PIERWSZA FRAZA
 
 4. Chwyć piano roll i przeciągnij na ścieżkę instrumentu. Zwykły klik nie tworzy nut. Możesz też użyć Drag MIDI albo Export. Plik zawiera aktualnie wyświetlaną frazę lub podgląd, wraz z przetwarzaniem Swing i Gate.
 
-Phrase type: Riff ½ bar, Riff 1 bar i Riff 2 bars powtarzają komórkę długości pół taktu, taktu albo dwóch taktów; Motif buduje powracający temat, a Melody rozwija całą frazę. Fraza może zaczynać się po krótkiej pauzie, jak riff wchodzący na „i”. Velocity nowych nut wynika z metrum: początek taktu i pozostałe mocne części brzmią głośniej niż nuty pomiędzy nimi.
+Phrase type: Riff ½ bar, Riff 1 bar i Riff 2 bars powtarzają komórkę długości pół taktu, taktu albo dwóch taktów; Motif buduje powracający temat, a Melody rozwija całą frazę. Nowo generowany riff wchodzi na raz. Motyw i melodia mogą zacząć się po pauzie. Velocity nowych nut wynika z metrum: początek taktu i pozostałe mocne części brzmią głośniej niż nuty pomiędzy nimi.
+
+Zbuduj rodzinę przenosi wybraną frazę na C i obsadza wolne oraz nieprzypięte klawisze. D gra oszczędniej, E mocniej. F zadaje pytanie, a G odpowiada na jego końcówkę. A otwiera, B domyka. C♯ zmienia końcówkę, E♭ grupowanie, F♯ gra ostinato, A♭ opada, B♭ wznosi się. Nowa odpowiedź lub Nowa wersja zmienia tylko wybraną partię. Zaznacz czas na linijce i kliknij Zmień tylko tutaj, aby ograniczyć edycję.
+
+Klawisze MIDI 48–59 przełączają rodzinę. Po puszczeniu klawisza wariant gra dalej. C przywołuje temat, a Stop kończy odsłuch lokalny. Bas z riffu i Prymy akordów podążają za wyborem i transpozycją. Bas wychodzi na kanale MIDI 15 i trafia razem z frazą do eksportowanego pliku.
 
 Charakter: Gęstość ustala aktywność nutową, Pauzy udział ciszy, Synkopowanie preferencję słabszych części metrum, Ruch melodii wielkość interwałów, a Napięcie swobodę harmoniczną. Zakres zmian dotyczy ewolucji wybranej frazy. Więcej ustawień pokazuje odmiany wysokości i rytmu oraz makra energii, zaskoczenia i kierunku/rejestru. Parametry charakteru dotyczą następnego generowania; Swing, Gate i Humanizacja zmieniają odsłuch i eksport. Nowy Ruch melodii ma osobny parametr; Dynamics steruje zróżnicowaniem długości nut. Dotychczasowe identyfikatory i zakresy automatyzacji są zachowane.
 

@@ -7,7 +7,11 @@ Capture A keeps a reference for comparison. The plus on a card pins that variati
 
 Drag the piano roll onto an instrument track, or use Drag MIDI / Export. Clicking the roll does not create notes by default. Export writes the displayed phrase or draft, including Swing and Gate processing.
 
-Phrase type: Riff ½ bar, Riff 1 bar and Riff 2 bars repeat a cell of half a bar, one bar or two bars; Motif builds a returning theme and Melody develops the whole phrase. A phrase may enter after a short rest, like a riff that starts on the "and". New notes take their velocity from the meter: bar starts and the other beats sound louder than the notes between them.
+Phrase type: Riff ½ bar, Riff 1 bar and Riff 2 bars repeat a cell of half a bar, one bar or two bars; Motif builds a returning theme and Melody develops the whole phrase. New riffs enter on the downbeat. Motifs and melodies may enter after a rest. New notes take their velocity from the meter: bar starts and the other beats sound louder than the notes between them.
+
+Build family puts the chosen phrase on C and fills the unpinned keys. D thins the theme, E adds drive, F calls and G answers the end of the call. A opens and B closes. C sharp changes the ending, E flat changes the grouping, F sharp plays an ostinato, A flat falls and B flat rises. New answer or New version searches just the selected part. Select time on the ruler and choose Change only here to limit edits to that range.
+
+MIDI notes 48–59 select and latch a family part. Press C to return to the theme or Stop to end a local audition. Chord roots and Bass from riff follow the selected key and live transposition. Bass plays on MIDI channel 15 and is included in phrase exports.
 
 Character starts with Density (note activity), Rests (silence), Syncopation (weaker metric positions), Pitch movement (interval size) and Tension (harmonic freedom). Change amount applies to Evolve. More controls exposes pitch/rhythmic variety and the combined brightness, energy and surprise biases. Character guides the next search; Swing, Gate and Humanize affect playback/export immediately. Pitch movement now has independent automation; Dynamics controls note-length variety. Existing automation IDs and ranges remain available.
 

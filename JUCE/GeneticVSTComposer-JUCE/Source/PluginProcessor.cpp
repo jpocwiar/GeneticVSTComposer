@@ -57,6 +57,7 @@ void Processor::submitSearch(SearchJob job) { searchThread->submit(std::move(job
 
 void Processor::cacheAudioParameters() {
     auto take = [this](const char* id) { return parameters.getRawParameterValue(id); };
+    cached.familyBass = take("familyBass");
     cached.swing = take("swing");
     cached.gate = take("gate");
     cached.snap = take("snap");
@@ -187,6 +188,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout Processor::createParameters(
     number("chordColour", "Chord colour", 0, 1, 0.45f);
     number("chordMood", "Chord mood", 0, 1, 0.5f);
     choice("riffCell", "Riff cell length", {"One bar", "Half bar", "Two bars"}, 0);
+    choice("familyBass", "Riff family bass", {"Bass off", "Chord roots", "Bass from riff"}, 2);
     number("melodicMotion", "Melodic movement", 0, 1, 0.5f);
     return p;
 }
@@ -222,6 +224,10 @@ void Processor::prepareToPlay(double sampleRate, int) {
     // lookup tables here, before the first real-time note can request them.
     (void)composer::scaleIntervals(0);
     rate = sampleRate;
+    bassVoice = {};
+    bassMidiNote = -1;
+    lastBassMode = 0;
+    familyLatch.store(false);
     voices = {};
     microVoices = {};
     microChannel = 0;
@@ -411,8 +417,37 @@ void Processor::pushHistoryLocked(bool contentChange) {
         undoStack.pop_front();
     redoStack.clear();
 }
+composer::Settings Processor::bassSettingsLocked() const {
+    composer::Settings s;
+    s.root = int(param("root"));
+    s.scale = scaleIndex();
+    s.progression = progressionIndex();
+    s.harmony = customHarmony;
+    return s;
+}
 void Processor::publishLocked() {
+    const auto s = bassSettingsLocked();
+    bassRoot = s.root;
+    bassScale = s.scale;
+    bassProgression = s.progression;
+    bool hasFamily = false;
+    auto prepare = [&](int idx, const composer::Clip& clip) {
+        hasFamily |= clip.riffKey >= 0;
+        auto& pair = (*bassScratch)[size_t(idx)];
+        for (int mode = 0; mode < 2; ++mode) {
+            if (clip.riffKey >= 0)
+                pair[mode] = composer::riffBass(clip, s, mode == 0);
+            else
+                pair[mode].count = 0;
+        }
+    };
+    for (int i = 0; i < composer::slotCount; ++i)
+        prepare(i, bank[i]);
+    prepare(composer::slotCount, comparison);
+    prepare(composer::slotCount + 1, draft);
     juce::SpinLock::ScopedLockType lock(exchangeLock);
+    bassScratch.swap(pendingBass);
+    pendingFamilyAudio = hasFamily;
     pendingBank = bank;
     pendingComparison = comparison;
     pendingDraft = draft;
@@ -477,8 +512,10 @@ void Processor::setPreview(bool enabled) {
     if (enabled)
         compositionSourceSelected.store(false);
     preview.store(enabled);
-    if (!enabled)
+    if (!enabled) {
         chordPreview.store(false);
+        familyLatch.store(false);
+    }
 }
 Processor::PlaybackRegion Processor::playbackRegion() const {
     std::lock_guard<std::mutex> lock(documentMutex);
@@ -851,6 +888,13 @@ void Processor::timerCallback() {
     serviceMessageThread();
 }
 void Processor::serviceMessageThread() {
+    {
+        std::lock_guard<std::mutex> lock(documentMutex);
+        if ((bassRoot != int(param("root")) || bassScale != scaleIndex() ||
+             bassProgression != progressionIndex()) &&
+            std::any_of(bank.begin(), bank.end(), [](const auto& c) { return c.riffKey >= 0; }))
+            publishLocked();
+    }
     if (microtonalMode.load()) {
         bool evolve = false;
         {
@@ -878,7 +922,9 @@ void Processor::serviceMessageThread() {
         const auto region = playbackRegion();
         if (region.enabled && region.slot == selected.load())
             evolveRegion(region.start, region.end);
-        else {
+        else if (selectedClip().riffKey > 0)
+            buildRiffFamily(true);
+        else if (selectedClip().riffKey != 0) {
             selectBestOnFinish = true;
             generate(true);
         }
@@ -1053,6 +1099,108 @@ juce::String Processor::searchSummary() const {
     return juce::String(lastSearch.generation) + "/" + juce::String(lastSearch.generations) + " gen  |  " +
            juce::String(lastSearch.evaluations) + " eval  |  " + juce::String(searchSeconds, 2) + " s";
 }
+void Processor::buildRiffFamily(bool selectedRoleOnly) {
+    SearchJob job;
+    job.settings = settings();
+    job.settings.seed = uint32_t(seedGenerator.nextInt());
+    {
+        std::lock_guard<std::mutex> lock(documentMutex);
+        if (draftActive || busy.load())
+            return;
+        const int slot = selected.load();
+        job.familySource = slot;
+        job.familyTarget = selectedRoleOnly ? slot : -1;
+        job.parent = bank[selectedRoleOnly ? 0 : slot];
+        job.call = bank[5];
+        if (!job.parent.count ||
+            (selectedRoleOnly && (slot == 0 || bank[slot].riffKey != slot || bank[0].riffKey != 0))) {
+            assignStatusLocked("Choose a theme and build its family first.");
+            return;
+        }
+        if ((selectedRoleOnly && bank[slot].favourite) ||
+            (!selectedRoleOnly && slot != 0 && bank[0].favourite)) {
+            assignStatusLocked("Unpin the destination key first.");
+            return;
+        }
+        if (busy.exchange(true))
+            return;
+        cancelled.store(false);
+        progress.store(0);
+        job.startContent = contentRevision.load();
+        for (int i = 0; i < composer::slotCount; ++i)
+            job.familyPinned[i] = bank[i].favourite;
+        assignStatusLocked(selectedRoleOnly ? "Searching for a new version of this role..."
+                                            : "Building the riff family...");
+    }
+    submitSearch(std::move(job));
+}
+void Processor::performRiffSearch(const SearchJob& job) {
+    try {
+        auto result = std::make_unique<composer::Bank>();
+        auto& theme = (*result)[0];
+        theme = job.parent;
+        theme.riffKey = 0;
+        auto call = job.call;
+        composer::Clip previous;
+        if (job.familyTarget >= 0) {
+            std::lock_guard<std::mutex> lock(documentMutex);
+            previous = bank[job.familyTarget];
+        }
+        for (int i = 1; i < composer::slotCount && !cancelled.load(); ++i) {
+            if ((job.familyTarget < 0 || job.familyTarget == i) && !job.familyPinned[i]) {
+                auto settings = job.settings;
+                settings.seed ^= uint32_t(i) * 0x9e3779b9u;
+                auto& clip = (*result)[i];
+                const auto* oldVersion = job.familyTarget == i ? &previous : nullptr;
+                for (int attempt = 0; attempt < 4 && !cancelled.load(); ++attempt) {
+                    clip = composer::searchRiffPart(theme, call.count ? call : theme,
+                                                    static_cast<composer::RiffKey>(i), settings, cancelled,
+                                                    oldVersion);
+                    if (!oldVersion || !clip.count || !composer::samePlayback(clip, *oldVersion))
+                        break;
+                    settings.seed += 0x9e3779b9u;
+                }
+                if (!clip.count && !cancelled.load())
+                    throw std::runtime_error("Empty family variation");
+                if (i == 5)
+                    call = clip;
+            }
+            progress.store(float(i) / (composer::slotCount - 1));
+        }
+        std::lock_guard<std::mutex> lock(documentMutex);
+        // Pinning is independently undoable and can occur while the search runs.
+        bool compatible = !cancelled.load() && contentRevision.load() == job.startContent;
+        for (int i = 0; i < composer::slotCount; ++i)
+            if ((job.familyTarget < 0 || job.familyTarget == i || (job.familyTarget == 7 && i == 5)) &&
+                job.familyPinned[i] != bank[i].favourite)
+                compatible = false;
+        if (compatible && job.familyTarget >= 0 &&
+            composer::samePlayback((*result)[job.familyTarget], previous)) {
+            assignStatusLocked("No different variation found. The current version is kept.");
+        } else if (compatible) {
+            pushHistoryLocked();
+            if (job.familyTarget < 0) {
+                theme.favourite = bank[0].favourite;
+                bank[0] = theme;
+            }
+            for (int i = 1; i < composer::slotCount; ++i)
+                if ((*result)[i].count)
+                    bank[i] = (*result)[i];
+            if (job.familyTarget < 0 && selected.load() == job.familySource)
+                selected.store(0);
+            publishLocked();
+            assignStatusLocked(
+                job.familyTarget < 0
+                    ? "Family ready. Play C for the theme, F for the call and G for the answer."
+                    : "New variation ready on the selected key.");
+        } else
+            assignStatusLocked("Generation cancelled. Your previous phrases are safe.");
+    } catch (const std::exception& e) {
+        setStatus("Generation failed: " + juce::String(e.what()));
+    }
+    busy.store(false);
+    searchSerialValue.fetch_add(1, std::memory_order_relaxed);
+}
 void Processor::generate(bool evolve, bool overHarmony) {
     beginSearch(evolve, overHarmony, false);
 }
@@ -1202,6 +1350,10 @@ void Processor::beginMicrotonalSearch(bool evolve, int action) {
     searchThread->submit(std::move(job));
 }
 void Processor::performSearch(SearchJob job) {
+    if (job.familyTarget != -2) {
+        performRiffSearch(job);
+        return;
+    }
     if (job.aiIdeas) {
         performAiSearch(job);
         return;
@@ -1227,7 +1379,9 @@ void Processor::performSearch(SearchJob job) {
             if (job.regionSlot >= 0) {
                 pushHistoryLocked();
                 const bool pinned = bank[size_t(job.regionSlot)].favourite;
+                const int role = bank[size_t(job.regionSlot)].riffKey;
                 bank[size_t(job.regionSlot)] = results.front();
+                bank[size_t(job.regionSlot)].riffKey = role;
                 bank[size_t(job.regionSlot)].favourite = pinned;
                 publishLocked();
                 assignStatusLocked("Range optimised. The remaining notes and other variations are unchanged.");
@@ -1242,6 +1396,7 @@ void Processor::performSearch(SearchJob job) {
                         if (next == 0)
                             bestSlot = index;
                         bank[size_t(index)] = results[size_t(next++)];
+                        bank[size_t(index)].riffKey = -1;
                     }
                 }
                 if (job.selectBest && bestSlot >= 0)

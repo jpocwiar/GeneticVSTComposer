@@ -36,6 +36,12 @@ The **? Help** button opens the built-in Polish/English guide ([guide preview](i
    Drag the bar-number ruler above the piano roll to focus on a section. Playback automatically loops that section and the main evolution action becomes **Optimise range**, changing only unlocked note onsets in the current variation. **Each loop** respects the same scope. Notes outside it, locked notes and other variations stay unchanged; Undo restores the result. Double-click the ruler or click **Whole phrase** below the piano roll to clear the selection. **Edit region** provides extra local transformations.
 6. Drag the **piano roll** (or **Drag MIDI**) onto an instrument track, or use **Export...**. Export applies Swing, Gate and **Fit to scale** if enabled, and preserves phrase length, meter and velocity. Fit to scale also works with custom harmony: it can change borrowed chromatic chord tones, so leave it off to hear the generator's original pitches.
 
+### Play a riff family
+
+Select a phrase and click **Build family** above the bank. C keeps that theme. D thins it, E adds drive, F asks a question and G answers the end of F. A introduces the theme and B closes it. The black keys change the ending, regroup the meter, add an ostinato, fall or rise. Each key has a stored part. Pinned slots survive the search and Undo restores the previous bank.
+
+Click **New answer** on G to regenerate that part, or select beats on the ruler and click **Change only here**. MIDI notes 48–59 latch their family parts. Press C to return to the theme and use the upper keys to transpose both melody and bass. **Switch at loop** queues key changes. Choose **Bass from riff**, **Chord roots** or **Bass off** above the bank. Family MIDI and the internal monitor include the bass, emitted on channel 15. The MIDI export retains it alongside the riff.
+
 ## Compose harmony and export its chords
 
 Select the main **Chords** tab. The existing **Chord composer...** shortcuts in Chord text also switch to this page. Its chord cards, piano roll, playback and MIDI export stay inside the plugin. Switching between Melody and Chords preserves playback.

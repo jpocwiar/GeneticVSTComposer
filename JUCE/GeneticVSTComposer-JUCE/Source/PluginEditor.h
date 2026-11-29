@@ -118,7 +118,9 @@ class GeneticVSTComposerJUCEAudioProcessorEditor : public juce::AudioProcessorEd
     bool advancedCharacter = false;
     juce::TextButton characterControls{"More controls"};
     juce::Label characterHint;
-    juce::ComboBox phraseAdjustment;
+    juce::ComboBox phraseAdjustment, familyBass;
+    juce::TextButton buildFamily{"Build family"}, newRole{"New version"};
+    int shownRiffKey = -1;
     juce::TextButton previewAdjustment{"Preview change"};
     juce::Slider low, high, swing, gate, humanize, tempo, volume;
     juce::ToggleButton snap{"Fit to scale"}, lockRhythm{"Keep rhythm"}, follow{"Follow DAW"},

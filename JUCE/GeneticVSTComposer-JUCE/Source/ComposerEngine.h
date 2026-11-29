@@ -28,7 +28,9 @@ struct Clip {
     int groupCount = 0, groupUnit = 4;
     // -1 is a legacy/unclassified clip; 0 development, 1 response, 2 contrast.
     int family = -1;
+    int riffKey = -1; // Physical key in an explicitly built performance family.
 };
+bool samePlayback(const Clip&, const Clip&);
 using Bank = std::array<Clip, slotCount>;
 enum class RegionAction { Simplify, MoreMovement, Answer, Resolve };
 enum class PhraseAdjustment { Denser, Sparser, MoreSyncopation, LessSyncopation, MoreMovement, LessMovement };
@@ -46,6 +48,7 @@ struct Harmony {
     double length = 16.0;
 };
 struct CreativeContext;
+struct RiffObjective;
 struct Settings {
     int root = 0, scale = 1, bars = 4, division = 16;
     int numerator = 4, denominator = 4, low = 48, high = 84;
@@ -79,6 +82,7 @@ struct Settings {
     // Zero uses the selected preset. Explicit budgets are bounded by searchBudget().
     int population = 0, generations = 0;
     float crossover = 0.9f;
+    const RiffObjective* riffObjective = nullptr; // Borrowed only during a synchronous role search.
     // Optional evolution scope. Protected onsets and locked notes retain every stored field.
     bool regionOnly = false;
     double regionStart = 0, regionEnd = 0;

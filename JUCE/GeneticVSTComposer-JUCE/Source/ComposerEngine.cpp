@@ -1,5 +1,6 @@
 #include "ComposerEngine.h"
 #include "CompositionTools.h"
+#include "RiffFamily.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -14,6 +15,19 @@
 #include <thread>
 
 namespace composer {
+bool samePlayback(const Clip& a, const Clip& b) {
+    if (a.length != b.length || a.grid != b.grid || a.count != b.count || a.riffKey != b.riffKey)
+        return false;
+    for (int i = 0; i < a.count; ++i) {
+        const auto& x = a.notes[i];
+        const auto& y = b.notes[i];
+        if (x.start != y.start || x.duration != y.duration || x.pitch != y.pitch ||
+            x.velocity != y.velocity || x.cents != y.cents)
+            return false;
+    }
+    return true;
+}
+
 const std::vector<TimeSignature>& timeSignatures() {
     // Keep the original five first: their automation indices must remain stable.
     static const std::vector<TimeSignature> meters{
@@ -439,6 +453,8 @@ void sanitise(Clip& clip) {
         clip.denominator = 4;
     clip.groupCount = std::clamp(clip.groupCount, 0, 16);
     clip.family = std::clamp(clip.family, -1, 2);
+    if (clip.riffKey < 0 || clip.riffKey >= slotCount)
+        clip.riffKey = -1;
     if (!unitDenominator(clip.groupUnit))
         clip.groupUnit = clip.denominator;
     for (int i = 0; i < clip.groupCount; ++i)
@@ -1124,6 +1140,13 @@ Repetition repetitionAt(const Clip& clip, double lag, double begin = -1) {
     return result;
 }
 } // namespace
+int riffChordRoot(double time, const Settings& s) {
+    if (const auto* chord = chordAt(s.harmony, time))
+        return 36 + chord->root;
+    const double bar = s.numerator * 4.0 / s.denominator;
+    const auto& scale = scaleIntervals(harmonicScale(s.scale));
+    return 36 + (s.root + scale[progressionDegree(s.progression, time, bar) % scale.size()]) % 12;
+}
 int harmonicPitchTarget(int pitch, double beat, const Settings& settings) {
     return harmonicPitch(pitch, beat, settings);
 }
@@ -1365,6 +1388,11 @@ struct Evolution {
         // Avoid sanitise here: protected events must remain byte-for-field identical.
         std::stable_sort(merged.notes.begin(), merged.notes.begin() + merged.count,
                          [](const Note& a, const Note& b) { return a.start < b.start; });
+        if (s.riffObjective && s.riffObjective->key == RiffKey::Regroup && merged.count == parent->count)
+            for (int i = 0; i < merged.count; ++i) {
+                merged.notes[i].pitch = parent->notes[i].pitch;
+                merged.notes[i].cents = parent->notes[i].cents;
+            }
         c = merged;
     }
     void constrainMicro(Clip& c) const {
@@ -1560,7 +1588,7 @@ struct Evolution {
         double time = 0.0;
         // A phrase may enter after a short rest, as offbeat riffs do. The rhythm operators can
         // keep, move or remove that rest like any other.
-        if (random() < 0.12f + 0.3f * float(offbeatTarget()))
+        if (s.phraseType != 0 && random() < 0.12f + 0.3f * float(offbeatTarget()))
             time = std::min(length * 0.5, integer(1, std::max(1, int(std::round(0.5 / grid)))) * grid);
         while (time < length - 0.001 && c.count < maxNotes) {
             const int maxSteps = std::max(1, int(std::round(targetDuration() * 2.5 / grid)));
@@ -1904,6 +1932,22 @@ struct Evolution {
             add("Contour direction", -std::abs(musical.upwardRatio - (0.3 + s.valence * 0.4)) * 0.6);
             add("Consonance", -consonanceCost / count * (0.2 + s.valence * 0.8));
             if (s.phraseType == 0) {
+                // Duration and the gap before an attack can outweigh a louder MIDI downbeat.
+                // Compare against the strongest rival entrance in the first bar, across the loop seam.
+                double entrance = 0, rival = 0;
+                const double beat = 4.0 / s.denominator;
+                for (int i = 0; i < c.count && c.notes[i].start < bar; ++i) {
+                    const auto& n = c.notes[i];
+                    const auto& prev = c.notes[i ? i - 1 : c.count - 1];
+                    const double rest = n.start + (i ? 0.0 : c.length) - prev.start - prev.duration;
+                    const double prominence =
+                        .65 * std::min(n.duration / beat, 1.0) + .35 * std::clamp(rest / beat, 0.0, 1.0);
+                    if (n.start < .001)
+                        entrance = std::max(entrance, prominence);
+                    else
+                        rival = std::max(rival, prominence);
+                }
+                add("Riff downbeat", (c.notes[0].start < .001 ? 0.5 : -1.0) + entrance - .6 * rival);
                 add("Riff repetition", musical.repetition * 1.8 + musical.rhythmicRepetition * 0.7);
                 add("Loop leap", -std::max(0.0, musical.loopIntervalCents - 500.0) / 1200.0);
             } else if (s.phraseType == 1) {
@@ -1928,6 +1972,8 @@ struct Evolution {
                 add("Unresolved microtones", -musical.invalidPassingNotes / count * 5.0);
             }
         }
+        if (s.riffObjective)
+            add("Riff role", riffRoleScore(c, *s.riffObjective, s));
         if (parent)
             add("Distance from parent", -std::abs(similarity(c, *parent) - (1.0 - s.mutation)) * 3.0);
         if (s.creative) {
@@ -2232,6 +2278,12 @@ std::vector<Clip> generate(Settings s, const Clip* source, const std::atomic<boo
             clip.family = current.evolution.family;
         if (s.regionOnly)
             current.evolution.constrainMicro(clip);
+        if (!source && !s.creative && s.phraseType == 0 && clip.count) {
+            auto& first = clip.notes[0];
+            first.duration += first.start;
+            first.start = 0;
+            first.velocity = std::max(104, first.velocity);
+        }
         current.scores[size_t(members[size_t(member)].second)] = current.evolution.score(clip);
     };
     SearchStats stats;
