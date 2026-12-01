@@ -275,6 +275,8 @@ Processor::HostTransport Processor::readHostTransport() noexcept {
             clock.available = hostHadTransport || clock.playing || clock.hasPpq || clock.bpm > 0 || signature > 0;
         }
     }
+    if (clock.available && clock.bpm<=0)
+        clock.bpm = hostBpm.load(std::memory_order_relaxed);
     hostHadTransport = clock.available;
     hostBpm.store(clock.bpm, std::memory_order_relaxed);
     hostMeterSignature.store(signature, std::memory_order_relaxed);
@@ -355,7 +357,7 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
         }
     }
     const bool follow = cached.follow->load() > 0.5f && host.available;
-    const bool hostPlaying = host.playing;
+    const bool hostPlaying = follow && host.playing;
     const double bpm = follow && host.bpm > 0 ? host.bpm : cached.tempo->load();
     displayTempo.store(bpm);
     const double step = bpm / (60.0 * rate);
@@ -363,9 +365,15 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
     const double ppq = cached.hostMeter->load() > 0.5f ? host.barAlignedPpq : host.ppq;
     const bool hostJump = follow && hostPlaying && hasPosition &&
                           (!wasHostPlaying || !hadHostPpq || std::abs(ppq - expectedPpq) > step * 2.0);
-    // Chord audition is a local preview. Enabling Follow DAW returns to the melody.
-    if (follow)
+    // While stopped, audition and MIDI keys run from beat one at the DAW tempo.
+    // Once transport owns the clock, its Stop must also end a latched riff.
+    if (follow && hostPlaying != wasHostPlaying) {
+        preview.store(false);
         chordPreview.store(false);
+        familyLatch.store(false);
+        trigger = -1;
+        heldTriggers = {};
+    }
     const int melodyOutput = microtonalOutput(), bendRange = int(cached.bendRange->load());
     if (bendRange != outputBendRange) {
         outputBendRange = bendRange;
@@ -486,12 +494,12 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
         const int slot = selected.load();
         const bool requestedA = compareRequested.load() && comparisonAvailable.load();
         const bool requestedDraft = audioHasDraft && audioDraftSlot == slot;
-        const bool wantsChords = chordPreview.load() && !follow;
+        const bool wantsChords = chordPreview.load();
         const bool previewOn = preview.load();
         // A UI request may arrive after the bank exchange or while its lock is busy.
         // Wait for the first published chord clip rather than briefly playing the melody.
         const bool run = !panicNow && (!wantsChords || audioChords.count > 0) &&
-                         (follow ? hostPlaying : (previewOn || trigger >= 0 || familyLatch.load()));
+                         (hostPlaying || previewOn || trigger >= 0 || familyLatch.load());
         const bool requestedChords = wantsChords && previewOn && audioChords.count > 0;
         const bool sourceChanged = requestedChords != audioChordPreview;
         const int requestedOutput = requestedChords ? 0 : melodyOutput;
@@ -530,15 +538,15 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
             }
             nextBass = 0;
             const auto bounds = loopBounds();
-            phase = bounds.first + (!boundarySwitch && follow && hasPosition
+            phase = bounds.first + (!boundarySwitch && hostPlaying && hasPosition
                                         ? loopPosition(ppq + sample * step, bounds.second - bounds.first)
                                         : 0.0);
             const bool scoped = !audioChordPreview && audioRegion.enabled && audioRegion.slot == audioSelection &&
                                 audioRegion.start < bounds.second;
             accompanimentBeat = scoped ? phase
-                                : follow && hasPosition ? ppq + sample * step : 0.0;
+                                : hostPlaying && hasPosition ? ppq + sample * step : 0.0;
             nextNote = 0;
-            chaseMelody = run && follow && hasPosition && !boundarySwitch;
+            chaseMelody = run && hostPlaying && hasPosition && !boundarySwitch;
             restart = false;
         }
         loopBoundary = false;

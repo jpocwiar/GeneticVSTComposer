@@ -21,7 +21,7 @@ Na Melody dostępne są zakładki **Edit region**, **Harmony**, **Groove**, **Ar
 4. Znak **+** przypina udany wariant i chroni go przed zastąpieniem.
 5. Zaznacz wybrany motyw i użyj **Evolve selected**. Gałka **Evolution** reguluje stopień zmian, a **Keep rhythm** zachowuje rytm.
 6. Shift-klik na nucie blokuje ją. Możesz zostawić początek melodii i zmieniać pozostałe nuty. Zablokowane nuty mają bursztynowy kolor.
-7. Przeciągnij **piano roll** albo **Drag MIDI** na ścieżkę z wybranym instrumentem. Możesz też użyć **Export...** i wczytać zapisany plik MIDI do Studio One.
+7. Przeciągnij **piano roll** na ścieżkę z wybranym instrumentem. Możesz też użyć **Export...** i wczytać zapisany plik MIDI do Studio One.
 
 ## Riff, motyw i charakter melodii
 
@@ -89,7 +89,7 @@ Wybierz główną kartę **Chords**. Skróty **Chord composer...** w Chord text 
 4. **New chords only** zmienia tylko akordy. **Melody from these chords** zachowuje widoczne akordy i generuje melodie na całą długość sekwencji. **New chords + melody** tworzy oba elementy. Dwie ostatnie akcje wracają na Melody i włączają With chords; przypięte warianty pozostają zachowane. **Generate melody bank** na Melody korzysta z aktywnej harmonii, ale długości ustawionej na Melody. **Evolve selected** rozwija wybrany wariant.
 5. **Chords for this melody** działa odwrotnie: dopasowuje sekwencję akordów do wybranej melodii, używając Originality, Harmonic rhythm i Resolve. Każdy krok preferuje akordy zawierające nuty najdłużej brzmiące i stojące na mocnych częściach taktu, a cała sekwencja — typowe ruchy funkcyjne i zakończenie na tonice. Melodia się nie zmienia; Undo przywraca poprzednie akordy.
 6. Wybierz układ **Smooth inversions**, **Root position** lub **Open voicings**, ustaw preferowany rejestr i kliknij **Revoice**. Pierwszy tryb ogranicza skoki głosów, drugi utrzymuje prymę w basie, trzeci rozsuwa głosy. Revoice zachowuje akordy i ich długości, zmieniając przewroty oraz oktawy. Oznaczenie `Cm/Eb` oznacza akord c-moll z Es jako najniższym dźwiękiem.
-7. Trójkąt **Play pod akordowym piano rollem** odtwarza same akordy. **Play together** odtwarza je razem z wybraną melodią; ten sam odsłuch uzyskasz przez **With chords + Play** na Melody. Przeciągnij **piano roll akordów** albo **Drag chord MIDI** na osobną ścieżkę instrumentu. **Export...** zapisuje dokładnie te nuty. Melodię przeciągnij z Melody i ustaw obie partie od tego samego miejsca utworu.
+7. Trójkąt **Play pod akordowym piano rollem** odtwarza same akordy. **Play together** odtwarza je razem z wybraną melodią; ten sam odsłuch uzyskasz przez **With chords + Play** na Melody. Przeciągnij **piano roll akordów** na osobną ścieżkę instrumentu. **Export...** zapisuje dokładnie te nuty. Melodię przeciągnij z Melody i ustaw obie partie od tego samego miejsca utworu.
 
 Originality, rytm zmian i Resolve działają przy następnym **New chords only** lub **New chords + melody**. Samo przesunięcie suwaka nie przepisuje istniejącej progresji. Zmianę rejestru lub sposobu układania głosów zastosujesz przez **Revoice** albo nową generację. Akordy wpisane ręcznie lub odczytane z pliku harmonii również można tutaj przestawić i wyeksportować.
 
@@ -118,7 +118,7 @@ W **Combine** wybierz numery wariantów dla **Rhythm**, **Pitches** i **Accents*
 
 Obie funkcje tworzą tymczasowy podgląd. Możesz go odsłuchać, porównać przez A/B i wyeksportować MIDI. **Keep preview** zapisuje wynik w wybranym slocie; **Discard** porzuca go i zachowuje dotychczasowy bank. Podczas podglądu edycja czeka na tę decyzję. Niezatwierdzony podgląd nie jest zapisywany w projekcie DAW ani w pliku banku.
 
-Aby wyeksportować samą część aranżacji, zaznacz ją na linijce piano rolla i wybierz **Export range**. Eksportowany fragment zaczyna się od zera, zachowuje długość zaznaczenia i przycina nuty przecinające jego granice. **Drag MIDI** i zwykły **Export...** nadal eksportują całą wyświetlaną frazę.
+Aby wyeksportować samą część aranżacji, zaznacz ją na linijce piano rolla i wybierz **Export range**. Eksportowany fragment zaczyna się od zera, zachowuje długość zaznaczenia i przycina nuty przecinające jego granice. Przeciągnięcie wykresu i zwykły **Export...** nadal eksportują całą wyświetlaną frazę.
 
 ## Mikrotony (opcjonalnie)
 
@@ -137,17 +137,17 @@ MIDI 1.0 nie ma numerów nut dla ćwierćtonów, dlatego wtyczka wysyła mikroto
 - **Pitch bend (mono)** — tryb domyślny. Wszystkie nuty idą na kanale 1, a przed każdą wysyłany jest pitch bend. Działa z prawie każdym instrumentem przy jednogłosowych riffach. Ustaw w instrumencie zakres pitch bend równy wartości **Bend** we wtyczce (domyślnie ±2); na początku odtwarzania wtyczka wysyła go też jako RPN 0, ale nie każdy instrument to odczytuje. Gdy nuty na siebie zachodzą, nowy pitch bend przesuwa też poprzednią nutę i jej wybrzmienie.
 - **MPE** — każda nuta na własnym kanale (2–16), zakres ±48 na nutę. Wybierz ten tryb dla instrumentów obsługujących MPE, akordów, nakładających się nut i długich wybrzmień. W Studio One otwórz menu instrumentu odbierającego (przy nazwie wtyczki) i włącz **Enable MPE**; włącz też tryb MPE w samym instrumencie, jeśli go ma.
 
-**Drag MIDI** i **Export...** zapisują te same komunikaty: konfigurację na początku pliku i pitch bend przed każdą nutą. Dla jednogłosowego riffu najprościej przeciągnąć plik w trybie **Pitch bend (mono)** — pitch bend trafi do partii jako zwykłe zdarzenia pitch bend. Czy Studio One zachowuje kanały MPE przy przeciąganiu pliku, nie zostało jeszcze sprawdzone; w razie problemów użyj routingu na żywo do instrumentu z włączonym MPE.
+Przeciągnięcie wykresu i **Export...** zapisują te same komunikaty: konfigurację na początku pliku i pitch bend przed każdą nutą. Dla jednogłosowego riffu najprościej przeciągnąć plik w trybie **Pitch bend (mono)** — pitch bend trafi do partii jako zwykłe zdarzenia pitch bend. Czy Studio One zachowuje kanały MPE przy przeciąganiu pliku, nie zostało jeszcze sprawdzone; w razie problemów użyj routingu na żywo do instrumentu z włączonym MPE.
 
 Przy włączonym **Micro**, **Import MIDI** zamienia pitch bend na początku każdej nuty na jej przesunięcie mikrotonowe. Zakres odczytywany jest z RPN 0 lub z konfiguracji MPE; bez nich przyjmowane jest ±2. Wyłączenie **Micro** przywraca zwykłe MIDI 12-tonowe: pitch bend wraca do środka, a strefa MPE jest kasowana.
 
 ## Synchronizacja i routing
 
-**Follow DAW** i metrum hosta są włączone w nowej instancji. Transport Studio One ustala tempo i pozycję frazy. W **Komponuj → Sekcje** wybierz **Graj całość**, aby podążać za formą od początku projektu, albo **Graj sekcję**, aby zapętlić część. Lokalny przycisk Play konwencjonalnego banku Melodia włącza odsłuch wewnętrzny i wyłącza Follow DAW. Wtedy suwakiem tempa ustawiasz własny puls. W **Mikrotonowych** lokalny odsłuch przy zatrzymanym DAW zachowuje ustawienie synchronizacji.
+**Follow DAW** i metrum hosta są włączone w nowej instancji. Transport Studio One ustala tempo i pozycję frazy. W **Komponuj → Sekcje** wybierz **Graj całość**, aby podążać za formą od początku projektu, albo **Graj sekcję**, aby zapętlić część. Lokalny przycisk Play konwencjonalnego banku Melodia włącza odsłuch wewnętrzny i zachowuje tempo projektu. Po ręcznym wyłączeniu Follow DAW suwakiem tempa ustawisz własny puls. W **Mikrotonowych** lokalny odsłuch przy zatrzymanym DAW zachowuje ustawienie synchronizacji.
 
 1. Wstaw **Genetic Composer VST3** na pierwszą ścieżkę instrumentu. Wybierz frazę, włącz **Follow DAW** i wyłącz **Internal sound**.
 2. Na drugiej ścieżce wstaw instrument, np. Vital. Otwórz jej inspektor (F4), w polu wejścia wybierz instancję **Genetic Composer** i włącz **Monitor**. Zwykła melodia gra na kanale 1. Do nagrania nut uzbrój tę ścieżkę.
-3. Uruchom transport **Studio Pro**. Lokalny przycisk Play pod piano rollem przełącza generator na odsłuch wewnętrzny i wyłącza Follow DAW.
+3. Uruchom transport **Studio Pro**. Lokalny przycisk Play pod piano rollem przełącza generator na odsłuch wewnętrzny i zachowuje tempo projektu.
 4. Zaznacz obie ścieżki i wybierz **Store Track Preset**, aby ponownie wczytać instrumenty razem z routingiem. [Presety ścieżek w Studio Pro](https://fenderstudiopromanual.fender.com/en/Content/Editing_Topics/Track%20Presets.htm).
 
 Klawisze MIDI **48–59** wyzwalają warianty podczas trzymania klawisza. **60–127** transponują; 60 oznacza oryginalną wysokość. Nazwy oktaw mogą być inne w Studio One niż we wtyczce — kieruj się numerem MIDI.
@@ -169,7 +169,7 @@ W wersji 2.6 panel **MIDI** w dolnym pasku pokazuje wysyłane zdarzenia nutowe, 
 
 ## Odsłuch i przeciąganie MIDI melodii
 
-Trójkąt **Play pod piano rollem** uruchamia odsłuch, włącza Internal sound i wyłącza Follow DAW. W dolnym pasku wybierzesz Soft keys, Sine albo Warm organ. Jeśli Level był zerowy, Play przywraca poziom 65%. Kwadrat **Stop** kończy odsłuch. Dwuklik karty lub piano rollu również uruchamia odtwarzanie.
+Trójkąt **Play pod piano rollem** uruchamia odsłuch, włącza Internal sound i zachowuje tempo projektu. W dolnym pasku wybierzesz Soft keys, Sine albo Warm organ. Jeśli Level był zerowy, Play przywraca poziom 65%. Kwadrat **Stop** kończy odsłuch. Dwuklik karty lub piano rollu również uruchamia odtwarzanie.
 
 Po utworzeniu akordów na Chords włącz **With chords**, aby usłyszeć obie partie naraz. Bez aktywnej sekwencji opcja pozostaje nieaktywna. **Play together** na Chords uruchamia ten sam wspólny odsłuch. Jest to połączenie wewnętrznych warstw dźwięku; MIDI melodii i MIDI akordów nadal przeciąga się oddzielnie.
 

@@ -450,7 +450,6 @@ const Entry exact[]{
     {"New chords + melody", "Nowe akordy + melodia"},
     {"Revoice", "Przewroty"},
     {"Melody settings", "Ustawienia melodii"},
-    {"Drag chord MIDI", "Przeciągnij MIDI akordów"},
     {"Play together", "Graj razem"},
     {"Stop mix", "Stop miksu"},
     {"Resolve to tonic", "Rozwiąż na tonikę"},

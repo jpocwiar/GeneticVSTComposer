@@ -194,8 +194,8 @@ void Editor::attach(juce::ToggleButton& b, const char* id) {
     buttonAttachments.push_back(std::make_unique<ButtonAttachment>(processor.parameters, id, b));
 }
 GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessorEditor(
-    GeneticVSTComposerJUCEAudioProcessor& p)
-    : AudioProcessorEditor(&p), processor(p) {
+    GeneticVSTComposerJUCEAudioProcessor& p, BankPresetLibrary library)
+    : AudioProcessorEditor(&p), processor(p), presetLibrary(std::move(library)) {
     setLookAndFeel(&look);
     setOpaque(true);
     setWantsKeyboardFocus(true);
@@ -366,6 +366,9 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     humanize.setTooltip("Small timing and velocity variation during playback and export. The piano roll "
                         "keeps the original notes. Zero leaves the performance unchanged.");
     attach(tempo, "tempo");
+    addChildComponent(hostTempoReadout);
+    hostTempoReadout.setJustificationType(juce::Justification::centred);
+    hostTempoReadout.setTooltip("Tempo from the DAW, in quarter notes per minute.");
     attach(volume, "volume");
     low.textFromValueFunction = [](double v) { return noteName(int(v)); };
     high.textFromValueFunction = low.textFromValueFunction;
@@ -396,7 +399,7 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     attach(monitor, "monitor");
     attach(quantiseSwitch, "quantiseSwitch");
     follow.setTooltip(
-        "Start, stop and seek with the DAW transport. Audition turns this off for independent preview.");
+        "Follow DAW tempo and transport. When stopped, Play or a MIDI key auditions at the DAW tempo.");
     monitor.setTooltip("Built-in audition sound. Turn off when routing MIDI to another instrument.");
     lockRhythm.setTooltip("Keep all note starts and durations when evolving a phrase.");
     harmony.setTooltip("Choose a progression, enter Custom chords, or open Chord composer for creative "
@@ -416,7 +419,6 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     buildFamily.onClick = [this] { processor.buildRiffFamily(); };
     newRole.onClick = [this] { processor.buildRiffFamily(true); };
     addAndMakeVisible(play);
-    addAndMakeVisible(drag);
     addAndMakeVisible(roll);
     for (auto* l : {&status, &phraseTitle, &phraseInfo, &tempoInfo}) {
         addAndMakeVisible(*l);
@@ -448,8 +450,7 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
         else
             processor.startAudition();
     };
-    play.setTooltip("Audition the phrase with the built-in sound. Enables Internal sound and turns Follow "
-                    "DAW off. Click again to stop.");
+    play.setTooltip("Audition the phrase at the current tempo with Internal sound.");
     panic.onClick = [this] {
         if (microPage)
             processor.stopMicrotonalAudition();
@@ -471,17 +472,13 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     exportBoth.setTooltip("Export a type 1 MIDI file. Track 1 is the melody, including swing, gate, Fit to "
                           "scale, humanize and MPE. Track 2 is the exact chord voicing on channel 1.");
     exportFile.onClick = [this] { chooseFile(1); };
-    drag.onClick = [this] { chooseFile(1); };
-    drag.onDrag = [this] { startMidiDrag(); };
-    drag.setTooltip("Drag this button onto an instrument track in your DAW. Click to save a MIDI file. "
-                    "Export includes swing, gate and Fit to scale.");
     help.onClick = [this] { showGuide(); };
     help.setTooltip("Read the in-plugin guide: Polish / English, examples and shortcuts.");
     roll.onEdit = [this](composer::Clip c) {
         if (!processor.hasDraft())
             processor.setClip(processor.selectedIndex(), c);
     };
-    roll.onMidiDrag = [this] { startMidiDrag(&roll); };
+    roll.onMidiDrag = [this] { startMidiDrag(); };
     roll.onAudition = [this] { processor.startAudition(); };
     addAndMakeVisible(capturePhrase);
     addAndMakeVisible(finishCapture);
@@ -1125,9 +1122,8 @@ void Editor::resized() {
     chordMidi.setBounds(x + 188, 456, 108, 30);
     snap.setBounds(x + 300, 456, 112, 30);
     import.setBounds(x, 498, 96, 26);
-    exportBoth.setBounds(w - 350, 456, 132, 30);
-    exportFile.setBounds(w - 210, 456, 72, 30);
-    drag.setBounds(w - 130, 456, 110, 30);
+    exportBoth.setBounds(w - 240, 456, 132, 30);
+    exportFile.setBounds(w - 100, 456, 80, 30);
     swing.setBounds(x + 278, 498, 108, 24);
     gate.setBounds(x + 424, 498, 100, 24);
     humanize.setBounds(x + 596, 498, 110, 24);
@@ -1183,6 +1179,7 @@ void Editor::resized() {
     follow.setBounds(484, h - 54, 104, 30);
     auditionReverb.setBounds(640, h - 53, 84, 26);
     tempo.setBounds(768, h - 53, 70, 26);
+    hostTempoReadout.setBounds(tempo.getBounds());
     volume.setBounds(880, h - 53, 78, 26);
     panic.setBounds(w - 250, h - 54, 80, 30);
     motion.setBounds(w - 116, h - 54, 96, 30);
@@ -1193,6 +1190,8 @@ void Editor::resized() {
         microPanel->setBounds(20, 84, w - 40, h - 154);
     if (compositionPanel)
         compositionPanel->setBounds(20, 84, w - 40, h - 154);
+    if (presetDialog)
+        presetDialog->setBounds(0, 0, w, h);
     if (guide)
         guide->setBounds(0, 0, w, h);
     for (auto* child : getChildren())
@@ -1307,7 +1306,7 @@ void Editor::updateMainPage() {
                             child == &monitor || child == &follow || child == &tempo || child == &volume ||
                             child == &panic || child == &motion || child == &interfaceLanguageButton ||
                             child == &interfaceSizeButton || child == &status || child == &auditionReverb;
-        if (child == chordPanel.get() || child == microPanel.get() || child == compositionPanel.get() || child == guide.get() ||
+        if (child == &hostTempoReadout || child == presetDialog.get() || child == chordPanel.get() || child == microPanel.get() || child == compositionPanel.get() || child == guide.get() ||
             dynamic_cast<juce::ResizableCornerComponent*>(child) != nullptr ||
             dynamic_cast<juce::ResizableBorderComponent*>(child) != nullptr)
             continue;
@@ -1726,6 +1725,12 @@ void Editor::timerCallback() {
     refreshDisplay();
 }
 void Editor::refreshDisplay() {
+    const auto hostTempo = processor.reportedHostTempo();
+    const bool clockFromHost = follow.getToggleState() && hostTempo > 0;
+    hostTempoReadout.setVisible(!microPage && clockFromHost);
+    tempo.setVisible(!microPage && !clockFromHost);
+    if (clockFromHost)
+        hostTempoReadout.setText(juce::String(hostTempo, 2), juce::dontSendNotification);
     if (processor.isMicrotonalMode() != microPage) {
         if (processor.isMicrotonalMode())
             showMicrotonalComposer();
@@ -1814,6 +1819,8 @@ void Editor::refreshDisplay() {
     shownBusy = busy;
 }
 bool Editor::keyPressed(const juce::KeyPress& k) {
+    if (presetDialog && presetDialog->isVisible())
+        return false;
     if (guide && guide->isVisible()) {
         if (k.getKeyCode() == juce::KeyPress::escapeKey)
             guide->onClose();
@@ -1987,44 +1994,103 @@ void Editor::saveNamedPreset(const juce::String& name, bool overwrite) {
         refresh();
     }
 }
+namespace {
+class PresetForm final : public juce::Component {
+  public:
+    juce::Label title, description;
+    juce::TextEditor name;
+    juce::TextButton save, cancel;
+    juce::String replaceName;
+
+    PresetForm() {
+        setComponentID("bankPresetForm");
+        setFocusContainerType(FocusContainerType::keyboardFocusContainer);
+        for (auto* child : std::initializer_list<juce::Component*>{&title, &description, &name, &save, &cancel})
+            addAndMakeVisible(child);
+        title.setFont(font(20, true));
+        name.setComponentID("presetName");
+        save.setComponentID("presetSave");
+        cancel.setComponentID("presetCancel");
+        name.setInputRestrictions(80);
+        name.onReturnKey = [this] { if (save.isEnabled()) save.onClick(); };
+        name.onEscapeKey = [this] { cancel.onClick(); };
+    }
+    void close() {
+        exitModalState(0);
+        setVisible(false);
+    }
+    bool keyPressed(const juce::KeyPress& key) override {
+        if (key == juce::KeyPress::escapeKey) { close(); return true; }
+        return false;
+    }
+    juce::Rectangle<int> card() const {
+        return getLocalBounds().withSizeKeepingCentre(std::min(getWidth(), 480), 196);
+    }
+    void paint(juce::Graphics& g) override {
+        g.fillAll(juce::Colours::black.withAlpha(0.55f));
+        g.setColour(panel);
+        g.fillRoundedRectangle(card().toFloat(), 9);
+        g.setColour(line);
+        g.drawRoundedRectangle(card().toFloat(), 9, 1);
+    }
+    void resized() override {
+        auto body = card().reduced(22, 14);
+        title.setBounds(body.removeFromTop(30));
+        description.setBounds(body.removeFromTop(48));
+        name.setBounds(body.removeFromTop(32));
+        auto row = body.removeFromBottom(32);
+        save.setBounds(row.removeFromRight(100));
+        row.removeFromRight(8);
+        cancel.setBounds(row.removeFromRight(100));
+    }
+};
+}
 void Editor::savePresetAs() {
-    if (presetDialog && presetDialog->isCurrentlyModal())
+    if (presetDialog && presetDialog->isVisible())
         return;
-    presetDialog = std::make_unique<juce::AlertWindow>(
-        tr("Save bank preset"),
-        tr("Save all variations, chords and settings in your preset library. Unaccepted previews are excluded."),
-        juce::MessageBoxIconType::NoIcon, this);
-    auto* dialog = presetDialog.get();
-    dialog->setLookAndFeel(&look);
-    dialog->addTextEditor("name", processor.bankPresetName(), tr("Preset name"));
-    dialog->addButton(tr("Save"), 1, juce::KeyPress(juce::KeyPress::returnKey));
-    dialog->addButton(tr("Cancel"), 0, juce::KeyPress(juce::KeyPress::escapeKey));
-    auto* input = dialog->getTextEditor("name");
-    input->setInputRestrictions(80);
-    input->onTextChange = [dialog, input] {
-        dialog->getButton(0)->setEnabled(BankPresetLibrary::validateName(input->getText().trim()).wasOk());
+    auto form = std::make_unique<PresetForm>();
+    auto* f = form.get();
+    const auto hint = tr("Save all variations, chords and settings in your preset library. Unaccepted previews are excluded.");
+    f->title.setText(tr("Save bank preset"), juce::dontSendNotification);
+    f->name.setTitle(tr("Preset name"));
+    f->name.setText(processor.bankPresetName(), false);
+    f->cancel.setButtonText(tr("Cancel"));
+    f->cancel.onClick = [f] { f->close(); };
+    f->name.onTextChange = [this, f, hint] {
+        f->replaceName.clear();
+        const auto result = BankPresetLibrary::validateName(f->name.getText().trim());
+        f->save.setEnabled(result.wasOk());
+        f->save.setButtonText(tr("Save"));
+        f->description.setText(result.failed() && f->name.getText().isNotEmpty()
+                                   ? tr(result.getErrorMessage()) : hint, juce::dontSendNotification);
     };
-    input->onTextChange();
-    input->setTooltip(tr("Use 1-80 characters without file-name symbols or trailing dots."));
-    juce::Component::SafePointer<Editor> safe(this);
-    juce::Component::SafePointer<juce::AlertWindow> safeDialog(dialog);
-    dialog->enterModalState(true, juce::ModalCallbackFunction::create([safe, safeDialog](int result) {
-        if (!safe || !safeDialog || result != 1)
+    f->name.onTextChange();
+    f->save.onClick = [this, f] {
+        const auto name = f->name.getText().trim();
+        if (BankPresetLibrary::validateName(name).failed())
             return;
-        const auto name = safeDialog->getTextEditorContents("name").trim();
-        if (safe->presetLibrary.find(name) == juce::File()) {
-            safe->saveNamedPreset(name, false);
+        if (f->replaceName != name && presetLibrary.find(name) != juce::File()) {
+            f->replaceName = name;
+            f->save.setButtonText(tr("Replace"));
+            f->description.setText(tr("Replace the saved bank preset: ") + name + "?", juce::dontSendNotification);
             return;
         }
-        juce::AlertWindow::showOkCancelBox(
-            juce::MessageBoxIconType::QuestionIcon, safe->tr("Replace preset?"),
-            safe->tr("Replace the saved bank preset: ") + name + "?",
-            safe->tr("Replace"), safe->tr("Cancel"), safe.getComponent(),
-            juce::ModalCallbackFunction::create([safe, name](int confirmed) {
-                if (safe && confirmed == 1)
-                    safe->saveNamedPreset(name, true);
-            }));
-    }));
+        const auto result = presetLibrary.save(processor, name, f->replaceName == name);
+        if (result.failed()) {
+            f->description.setText(tr(result.getErrorMessage()), juce::dontSendNotification);
+            return;
+        }
+        f->close();
+        processor.setStatus(tr("Bank preset saved: ") + processor.bankPresetName());
+        refresh();
+    };
+    presetDialog = std::move(form);
+    addAndMakeVisible(*f);
+    resized();
+    f->toFront(false);
+    f->enterModalState(false);
+    f->name.grabKeyboardFocus();
+    f->name.selectAll();
 }
 void Editor::chooseFile(int action) {
     const bool saving = action == 1 || action == 2 || action == 6 || action == 7;
@@ -2084,7 +2150,7 @@ void Editor::chooseFile(int action) {
         safe->refresh();
     });
 }
-void Editor::startMidiDrag(juce::Component* source) {
+void Editor::startMidiDrag() {
     auto file = juce::File::getSpecialLocation(juce::File::tempDirectory)
                     .getNonexistentChildFile(
                         "Genetic-Variation-" + juce::String(processor.selectedIndex() + 1), ".mid", false);
@@ -2095,6 +2161,6 @@ void Editor::startMidiDrag(juce::Component* source) {
     }
     dragFiles.push_back(file);
     if (!juce::DragAndDropContainer::performExternalDragDropOfFiles({file.getFullPathName()}, false,
-                                                                    source ? source : &drag))
+                                                                    &roll))
         processor.setStatus("Drag could not start. Use Export to save this MIDI file.");
 }

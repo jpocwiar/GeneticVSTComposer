@@ -3,17 +3,17 @@ PIERWSZA FRAZA
 
 1. Wybierz Root (tonikę), Scale (skalę), Length (długość) i Meter (metrum). Starting points ustawia punkt wyjścia dla charakteru melodii.
 
-2. Kliknij Generate melody bank. Powstanie 12 propozycji. Kliknij kartę wariantu, a potem Play. Przycisk włącza Internal sound i wyłącza Follow DAW. Dwuklik karty lub piano rollu też uruchamia odsłuch. Obok wybierz Soft keys, Sine albo Warm organ; Stop kończy odsłuch.
+2. Kliknij Generate melody bank. Powstanie 12 propozycji. Kliknij kartę wariantu, a potem Play. Przycisk włącza Internal sound i zachowuje tempo projektu. Dwuklik karty lub piano rollu też uruchamia odsłuch. Obok wybierz Soft keys, Sine albo Warm organ; Stop kończy odsłuch.
 
 3. Znalazłeś ciekawy motyw? Capture A zachowa go do porównania. Plus na karcie przypina wariant, aby przetrwał następne generowanie. Evolve selected tworzy rozwinięcia wybranej frazy; Evolution określa preferowaną wielkość zmiany.
 
-4. Chwyć piano roll i przeciągnij na ścieżkę instrumentu. Zwykły klik nie tworzy nut. Możesz też użyć Drag MIDI albo Export. Plik zawiera aktualnie wyświetlaną frazę lub podgląd, wraz z przetwarzaniem Swing i Gate.
+4. Chwyć piano roll i przeciągnij na ścieżkę instrumentu. Zwykły klik nie tworzy nut. Możesz też użyć Export. Plik zawiera aktualnie wyświetlaną frazę lub podgląd, wraz z przetwarzaniem Swing i Gate.
 
 Phrase type: Riff ½ bar, Riff 1 bar i Riff 2 bars powtarzają komórkę długości pół taktu, taktu albo dwóch taktów; Motif buduje powracający temat, a Melody rozwija całą frazę. Nowo generowany riff wchodzi na raz. Motyw i melodia mogą zacząć się po pauzie. Velocity nowych nut wynika z metrum: początek taktu i pozostałe mocne części brzmią głośniej niż nuty pomiędzy nimi.
 
-Zbuduj rodzinę przenosi wybraną frazę na C i obsadza wolne oraz nieprzypięte klawisze. D gra oszczędniej, E mocniej. F zadaje pytanie, a G odpowiada na jego końcówkę. A otwiera, B domyka. C♯ zmienia końcówkę, E♭ grupowanie, F♯ gra ostinato, A♭ opada, B♭ wznosi się. Nowa odpowiedź lub Nowa wersja zmienia tylko wybraną partię. Zaznacz czas na linijce i kliknij Zmień tylko tutaj, aby ograniczyć edycję.
+Zbuduj rodzinę przenosi wybraną frazę na C i obsadza wolne oraz nieprzypięte klawisze. D przerzedza nuty wokół charakterystycznego zwrotu, E gra mocniej. F zadaje pytanie, a G odpowiada na jego końcówkę. A otwiera, B domyka. C♯ zmienia końcówkę, E♭ grupowanie, F♯ gra ostinato, A♭ opada, B♭ wznosi się. Nowa odpowiedź lub Nowa wersja zmienia tylko wybraną partię. Zaznacz czas na linijce i kliknij Zmień tylko tutaj, aby ograniczyć edycję.
 
-Klawisze MIDI 48–59 przełączają rodzinę. Po puszczeniu klawisza wariant gra dalej. C przywołuje temat, a Stop kończy odsłuch lokalny. Bas z riffu i Prymy akordów podążają za wyborem i transpozycją. Bas wychodzi na kanale MIDI 15 i trafia razem z frazą do eksportowanego pliku.
+Klawisze MIDI 48–59 przełączają rodzinę. Po puszczeniu klawisza wariant gra dalej. C przywołuje temat, a Stop kończy odsłuch lokalny. Bas z riffu i Prymy akordów podążają za wyborem i transpozycją. Bas z riffu robi miejsce na pauzy i wejścia akcentów. Prymy akordów trzymają dźwięk do następnego uderzenia. Bas wychodzi na kanale MIDI 15 i trafia razem z frazą do eksportowanego pliku.
 
 Charakter: Gęstość ustala aktywność nutową, Pauzy udział ciszy, Synkopowanie preferencję słabszych części metrum, Ruch melodii wielkość interwałów, a Napięcie swobodę harmoniczną. Zakres zmian dotyczy ewolucji wybranej frazy. Więcej ustawień pokazuje odmiany wysokości i rytmu oraz makra energii, zaskoczenia i kierunku/rejestru. Parametry charakteru dotyczą następnego generowania; Swing, Gate i Humanizacja zmieniają odsłuch i eksport. Nowy Ruch melodii ma osobny parametr; Dynamics steruje zróżnicowaniem długości nut. Dotychczasowe identyfikatory i zakresy automatyzacji są zachowane.
 
@@ -71,7 +71,7 @@ Złote obrysy w piano rollu pokazują nuty punktu A, które różnią się pozyc
 
 Przykład: Capture A → zmień zakończenie przez Region → Play → Hear A / Hear B. Dzięki przełączaniu na granicy pętli porównasz całe frazy.
 
-A/B przełącza wyjście odsłuchowe. Export i Drag MIDI zapisują frazę wyświetlaną w edytorze, więc przed eksportem sprawdź jej tytuł.
+A/B przełącza wyjście odsłuchowe. Przeciągnięcie wykresu i Export zapisują frazę wyświetlaną w edytorze, więc przed eksportem sprawdź jej tytuł.
 
 ## 5. Groove i velocity
 GROOVE I EKSPRESJA
@@ -93,7 +93,7 @@ DŁUŻSZA FORMA: A — A′ — B — A″
 
 Wybierz dobry motyw i otwórz Arrange. Preview arrangement tworzy cztery kolejne części: oryginalny motyw A, rozwinięcie A′, odpowiedź B oraz zakończenie A″. Punktem wyjścia jest aktualnie wybrana fraza.
 
-Całość pojawia się w piano rollu jako podgląd. Przy frazie czterotaktowej otrzymasz szesnaście taktów. Odsłuchaj całą sekwencję; Export i Drag MIDI mogą wyeksportować ją od razu.
+Całość pojawia się w piano rollu jako podgląd. Przy frazie czterotaktowej otrzymasz szesnaście taktów. Odsłuchaj całą sekwencję; możesz ją od razu przeciągnąć z wykresu do projektu.
 
 Keep preview zastępuje wybrany slot banku gotową sekwencją. Discard wraca do dotychczasowej frazy. Podczas podglądu edycja nut i generowanie są wyłączone: najpierw zachowaj albo odrzuć wynik. Podgląd jest tymczasowy; przed zamknięciem projektu zachowaj go lub wyeksportuj.
 
@@ -121,14 +121,14 @@ Capture A przed rozpoczęciem ułatwia porównanie. Zapnij ważne warianty pluse
 ## 8. Studio One i skróty
 STUDIO ONE I SKRÓTY
 
-Najprostszy sposób pracy: odsłuchaj frazę przez Internal sound, a następnie przeciągnij Drag MIDI na ścieżkę wybranego instrumentu w Studio One. Export zapisuje standardowy plik MIDI, który można wczytać ręcznie.
+Najprostszy sposób pracy: odsłuchaj frazę przez Internal sound, a następnie przeciągnij piano roll na ścieżkę wybranego instrumentu w Studio One. Export zapisuje standardowy plik MIDI, który można wczytać ręcznie.
 
-Follow DAW wiąże start, stop, pozycję i tempo odtwarzania z transportem hosta. Play automatycznie wyłącza Follow DAW i włącza Internal sound do niezależnego odsłuchu. Wyłącz Follow DAW także do wyzwalania wariantów nutami MIDI. Gdy używasz innego instrumentu do odsłuchu wyjścia MIDI, wyłącz Internal sound, aby uniknąć podwójnego dźwięku. Dostępność routingu MIDI zależy od formatu wtyczki i konfiguracji hosta.
+Follow DAW wiąże start, stop, pozycję i tempo odtwarzania z transportem hosta. Przy zatrzymanym DAW przycisk Play lub klawisz banku uruchamia frazę od początku w tempie projektu. Start DAW przejmuje odtwarzanie od pozycji w utworze, a Stop je kończy. Gdy używasz innego instrumentu do odsłuchu wyjścia MIDI, wyłącz Internal sound, aby uniknąć podwójnego dźwięku. Dostępność routingu MIDI zależy od formatu wtyczki i konfiguracji hosta.
 
 W konwencjonalnym banku melodii przytrzymaj nutę MIDI z zakresu 48–59, aby zagrać jeden z wariantów 1–12.
 MIDI 60–127: transpozycja; 60 oznacza oryginalną wysokość. Nazwy oktaw mogą różnić się w DAW.
 
-Spacja: Play / Stop (Play włącza brzmienie wewnętrzne i wyłącza Follow DAW).
+Spacja: Play / Stop (Play włącza brzmienie wewnętrzne).
 Cmd/Ctrl+Z: Undo.
 Cmd/Ctrl+Shift+Z: Redo.
 Esc: zamknij instrukcję; poza instrukcją — Stop all.
@@ -151,7 +151,7 @@ Wyjście MIDI:
 Pitch bend (mono): kanał 1, dla jednogłosowej melodii. Ustaw w syntezatorze odbierającym zakres pitch bend taki sam jak Bend. Gdy nuty zachodzą na siebie, nowy pitch bend może zmienić wybrzmiewanie poprzedniej nuty.
 MPE: każda nuta na osobnym kanale 2–16, zakres ±48. Instrument odbierający musi obsługiwać MPE.
 
-Export i Drag MIDI zapisują odpowiednie komunikaty stroju. Odsłuch wewnętrzny nie wymaga konfiguracji MIDI. Akordy pozostają w 12-TET i mają osobną warstwę dźwięku, więc mikrotonowy pitch bend melodii ich nie odstraja. Na karcie Melody włącz With chords, żeby odsłuchać obie warstwy.
+Przeciągnięcie wykresu i Export zapisują odpowiednie komunikaty stroju. Odsłuch wewnętrzny nie wymaga konfiguracji MIDI. Akordy pozostają w 12-TET i mają osobną warstwę dźwięku, więc mikrotonowy pitch bend melodii ich nie odstraja. Na karcie Melody włącz With chords, żeby odsłuchać obie warstwy.
 
 MELODIA I AKORDY W INNYM STROJU
 
@@ -203,7 +203,7 @@ Chords for this melody działa odwrotnie niż Adapt melody: dopasowuje sekwencj�
 
 Trójkąt Play pod akordowym piano rollem odtwarza same akordy, a kwadrat Stop zatrzymuje odsłuch. Na Melody włącz With chords i naciśnij Play, aby usłyszeć melodię wraz z harmonią. Przełączanie kart nie zatrzymuje odtwarzania.
 
-Akordy przeciągaj z piano rollu Chords albo Drag chord MIDI. Melodię przeciągaj z Melody. Export zapisuje widoczne przewroty i rejestr akordów. MIDI obu warstw pozostaje oddzielne. Akordy mają strój 12-TET również przy włączonym Micro; wewnętrzny odsłuch używa osobnej warstwy, więc pitch bend melodii nie zmienia stroju akordów. Progresja i przewroty zapisują się z bankiem i projektem DAW.
+Akordy przeciągaj z piano rollu Chords. Melodię przeciągaj z Melody. Export zapisuje widoczne przewroty i rejestr akordów. MIDI obu warstw pozostaje oddzielne. Akordy mają strój 12-TET również przy włączonym Micro; wewnętrzny odsłuch używa osobnej warstwy, więc pitch bend melodii nie zmienia stroju akordów. Progresja i przewroty zapisują się z bankiem i projektem DAW.
 
 Length ma też 3, 6, 12 i 16 taktów. Nazwy akordów obejmują m7b5, dim7, 6, m6, add9, 9 i maj9, nadal jako cztery głosy. Skale dodają frygijską, lokrycką, molową melodyczną, całotonową, bluesową i frygijską dominantową. Kształt rytmu może być równy, długi-krótki albo krótki-długi. Melody + chords zapisuje MIDI typu 1: melodię na ścieżce 1 i dokładne głosy akordów na ścieżce 2. Chord MIDI output jest domyślnie wyłączone; po włączeniu wysyła te głosy na kanale 16 i pozostaje wyłączone, gdy MPE używa kanałów 2–16.
 
@@ -238,3 +238,15 @@ Eksperymentalne lokalne AI wymaga osobno przygotowanego środowiska. Jednorazowo
 
 ## Rozmiar interfejsu
 Przycisk UI obok wyboru języka pozwala powiększyć widok lub dopasować go do ekranu w każdym obszarze, również podczas odtwarzania. Wybór jest zapamiętywany lokalnie. Dźwięk wewnętrzny może być wyłączony, gdy melodia i Chord MIDI sterują instrumentami zewnętrznymi; akordy używają kanału 16 i pozostają niedostępne przy MPE na kanałach 2–16.
+
+## MIDI do innego VST w Studio One / Studio Pro
+
+1. Na pierwszej ścieżce instrumentu wstaw Genetic Composer VST3. Ustaw swoją klawiaturę jako wejście tej ścieżki i włącz Monitor (ikona głośnika).
+
+2. Na drugiej ścieżce instrumentu wstaw syntezator. W inspektorze tej ścieżki (F4) wybierz instancję Genetic Composer w polu Input, a syntezator w polu Output. Włącz Monitor na obu ścieżkach. Na początek ustaw w instrumencie odbiór wszystkich kanałów MIDI.
+
+3. Wygeneruj bank i uruchom transport DAW przy włączonym Za DAW. Możesz też wywołać riff klawiszem przy zatrzymanym transporcie. Po Zbuduj rodzinę nuty MIDI 48–59 wywołują zapętlone riffy, a 60 i wyższe je przestrajają. Wyłącz Dźwięk wewnętrzny, żeby usłyszeć sam syntezator. Lokalny przycisk Graj ponownie włącza dźwięk wewnętrzny.
+
+W zwykłym trybie MIDI melodia wychodzi na kanale 1, bas rodziny na 15. Aby dać im osobne brzmienia, ustaw dwie ścieżki docelowe z wejściem Genetic Composer i wybierz odpowiedni kanał na każdej. Przy MPE odbiornik musi obsługiwać strefę MPE.
+
+Jeśli syntezator gra tylko naciskany klawisz, sprawdź Input drugiej ścieżki: powinien wskazywać Genetic Composer. Jeżeli generatora brakuje na liście, sprawdź format VST3. Przeciągnięcie piano rollu przenosi gotowy klip na ścieżkę syntezatora.

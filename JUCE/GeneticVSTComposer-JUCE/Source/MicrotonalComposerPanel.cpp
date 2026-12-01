@@ -41,7 +41,6 @@ struct MicrotonalComposerPanel::Impl {
     juce::TextButton newChords, fromChords, newPair, revoice, exportPair;
     std::array<MicrotonalVariationPad, microtonal::slotCount> variants;
     TransportButton play, soloChords, together;
-    MidiDragButton drag;
     juce::Label title, subtitle, info, stats, feedback, variantStatus, hostTempo, pairHint;
     juce::Result pairAvailability = juce::Result::ok();
     bool emptyBank = true;
@@ -57,7 +56,7 @@ struct MicrotonalComposerPanel::Impl {
         return juce::String::fromUTF8(processor.interfaceLanguageIndex() == 1 ? pl : en);
     }
 
-    struct DegreeRoll : juce::Component {
+    struct DegreeRoll : juce::Component, juce::SettableTooltipClient {
         Impl& impl;
         int selected = 0;
         explicit DegreeRoll(Impl& p) : impl(p) {}
@@ -142,7 +141,15 @@ struct MicrotonalComposerPanel::Impl {
                 g.drawVerticalLine(int(x), area.getY(), area.getBottom());
             }
         }
+        bool exported = false;
+        void mouseDrag(const juce::MouseEvent& e) override {
+            if (!exported && e.mods.isLeftButtonDown() && !e.mods.isAnyModifierKeyDown() && e.getDistanceFromDragStart() > 5 && impl.clip.count) {
+                exported = true;
+                impl.dragMidi();
+            }
+        }
         void mouseDown(const juce::MouseEvent& e) override {
+            exported = false;
             const int highest = top();
             for (int i = 0; i < impl.clip.count; ++i)
                 if (noteBounds(i, highest).expanded(1, 3).contains(e.position)) {
@@ -230,7 +237,6 @@ struct MicrotonalComposerPanel::Impl {
         add(evolve, "evolveMicrotonal");
         add(play, "playMicrotonal");
         add(exportFile, "exportMicrotonal");
-        add(drag, "dragMicrotonal");
         add(monitor, "microtonalMonitor");
         add(follow, "microtonalFollow");
         add(roll, "microtonalDegreeRoll");
@@ -514,17 +520,16 @@ struct MicrotonalComposerPanel::Impl {
         exportFile.onClick = [this] { chooseExport(chordPage() ? 1 : 0); };
         exportPair.setComponentID("exportMicrotonalPair");
         exportPair.onClick = [this] { chooseExport(2); };
-        drag.onClick = exportFile.onClick;
-        drag.onDrag = [this] {
-            auto file = juce::File::getSpecialLocation(juce::File::tempDirectory)
-                            .getNonexistentChildFile("microtonal", ".mid", false);
-            if (processor.exportMicrotonalMidi(file, chordPage() ? 1 : 0).wasOk()) {
-                temporaryFiles.push_back(file);
-                juce::DragAndDropContainer::performExternalDragDropOfFiles({file.getFullPathName()}, false,
-                                                                           &drag);
-            }
-        };
         sync();
+    }
+    void dragMidi() {
+        auto file = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                        .getNonexistentChildFile("microtonal", ".mid", false);
+        if (processor.exportMicrotonalMidi(file, chordPage() ? 1 : 0).wasOk()) {
+            temporaryFiles.push_back(file);
+            juce::DragAndDropContainer::performExternalDragDropOfFiles({file.getFullPathName()}, false,
+                                                                       &roll);
+        }
     }
     void showView(View next) {
         view = next;
@@ -652,7 +657,7 @@ struct MicrotonalComposerPanel::Impl {
                 control->setVisible(active);
         };
         show(!live, {&system, &grammar, &divisions, &base, &octaves, &beats, &bars, &meter, &grid, &grouping,
-                     &hostMeter, &undo, &redo, &roll, &info, &exportFile, &drag});
+                     &hostMeter, &undo, &redo, &roll, &info, &exportFile});
         show(melody, {&evolve, &phrase, &mode, &editNotes, &characterTab, &rhythmTab, &searchTab, &advancedTab});
         show(melody || (live && emptyBank), {&generate, &copyMelody});
         show(chords, {&newChords, &fromChords, &newPair, &revoice, &chordLength, &chordRhythm, &chordShape,
@@ -964,7 +969,8 @@ struct MicrotonalComposerPanel::Impl {
                                         "Numery stopni w oktawie, od 0. Przykład w 19-EDO: 0 3 6 8 11 14 17. Puste pole używa całego stroju. Dotyczy następnej generacji; blokady zachowują wysokości."));
             evolve.setButtonText(tr("Evolve sequence", "Ewoluuj sekwencję"));
             exportFile.setButtonText(tr("Export MIDI...", "Eksportuj MIDI..."));
-            drag.setButtonText(tr("Drag MIDI", "Przeciągnij MIDI"));
+            roll.setTooltip(tr("Drag the degree roll to an instrument track to export MIDI.",
+                               "Przeciągnij wykres stopni na ścieżkę instrumentu, aby wyeksportować MIDI."));
             monitor.setButtonText(tr("Internal sound", "Dźwięk wewnętrzny"));
             follow.setButtonText(tr("Follow DAW", "Podążaj za DAW"));
             hostTempo.setTooltip(tr("Tempo comes from the DAW. Turn off Follow DAW to adjust the local tempo.",
@@ -1099,7 +1105,6 @@ void MicrotonalComposerPanel::refreshDisplay() {
         p.tr("Evolve the selected variation. Keep rhythm protects timing; locked notes always survive.",
              "Ewoluuj wybrany wariant. Zachowaj rytm chroni czasy, a zablokowane dźwięki zawsze pozostają."));
     p.exportFile.setEnabled(p.clip.count > 0);
-    p.drag.setEnabled(p.clip.count > 0);
     p.fromChords.setEnabled(!busy && p.workspace.chords.count > 0);
     p.newPair.setEnabled(!busy);
     p.copyMelody.setEnabled(!busy);
@@ -1204,10 +1209,9 @@ void MicrotonalComposerPanel::resized() {
     p.info.setBounds(x, 308, rw, 28);
     p.play.setBounds(x, 342, 140, 32);
     p.together.setBounds(x + 148, 342, 148, 32);
-    p.exportFile.setBounds(x + rw - 270, 344, 130, 32);
-    p.exportPair.setBounds(x + 304, 344, std::max(100, rw - 582), 32);
+    p.exportFile.setBounds(x + rw - 132, 344, 132, 32);
+    p.exportPair.setBounds(x + 304, 344, std::max(100, rw - 450), 32);
     p.pairHint.setBounds(x, 373, rw, 18);
-    p.drag.setBounds(x + rw - 132, 344, 132, 32);
     const int tab = (rw - 24) / 4;
     p.characterTab.setBounds(x, 392, tab, 28);
     p.rhythmTab.setBounds(x + tab + 8, 392, tab, 28);
@@ -1317,7 +1321,7 @@ void MicrotonalComposerPanel::paint(juce::Graphics& g) {
                                                  : juce::String(p.clip.tuning.divisions) + "-EDO";
         g.drawText(name + " / " + juce::String(p.clip.numerator) + "/" + juce::String(p.clip.denominator) +
                        " / " + juce::String(p.clip.length, 2) + p.tr(" beats", " uderzeń"),
-                   x + 304, 348, rw - 582, 24, juce::Justification::left);
+                   x + 304, 348, rw - 450, 24, juce::Justification::left);
     } else {
         const int cc = (rw - 24) / 4;
         const char* en[]{"Chord length / bars", "Harmonic rhythm", "Rhythm shape", "Voicing", "Voices",

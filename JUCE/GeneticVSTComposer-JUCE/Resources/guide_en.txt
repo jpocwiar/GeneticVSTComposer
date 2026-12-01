@@ -1,17 +1,17 @@
 ## 1. Your first phrase
 YOUR FIRST PHRASE
 
-Choose Root, Scale, Length and Meter, then Generate melody bank. Select one of the 12 variations and press Play: it enables Internal sound and disables Follow DAW. Double-clicking a card or the piano roll also starts audition. Choose Soft keys, Sine or Warm organ beside the button; Stop ends preview.
+Choose Root, Scale, Length and Meter, then Generate melody bank. Select one of the 12 variations and press Play: it enables Internal sound and keeps the DAW tempo. Double-clicking a card or the piano roll also starts audition. Choose Soft keys, Sine or Warm organ beside the button; Stop ends preview.
 
 Capture A keeps a reference for comparison. The plus on a card pins that variation so it survives another bank generation. Evolve selected develops the current phrase; Evolution controls the preferred amount of change.
 
-Drag the piano roll onto an instrument track, or use Drag MIDI / Export. Clicking the roll does not create notes by default. Export writes the displayed phrase or draft, including Swing and Gate processing.
+Drag the piano roll onto an instrument track, or use Export. Clicking the roll does not create notes by default. Export writes the displayed phrase or draft, including Swing and Gate processing.
 
 Phrase type: Riff ½ bar, Riff 1 bar and Riff 2 bars repeat a cell of half a bar, one bar or two bars; Motif builds a returning theme and Melody develops the whole phrase. New riffs enter on the downbeat. Motifs and melodies may enter after a rest. New notes take their velocity from the meter: bar starts and the other beats sound louder than the notes between them.
 
 Build family puts the chosen phrase on C and fills the unpinned keys. D thins the theme, E adds drive, F calls and G answers the end of the call. A opens and B closes. C sharp changes the ending, E flat changes the grouping, F sharp plays an ostinato, A flat falls and B flat rises. New answer or New version searches just the selected part. Select time on the ruler and choose Change only here to limit edits to that range.
 
-MIDI notes 48–59 select and latch a family part. Press C to return to the theme or Stop to end a local audition. Chord roots and Bass from riff follow the selected key and live transposition. Bass plays on MIDI channel 15 and is included in phrase exports.
+MIDI notes 48–59 select and latch a family part. Press C to return to the theme or Stop to end a local audition. Chord roots and Bass from riff follow the selected key and live transposition. Bass from riff leaves room at rests and before accents. Chord roots holds each note until the next bass attack. Bass plays on MIDI channel 15 and is included in phrase exports.
 
 Character starts with Density (note activity), Rests (silence), Syncopation (weaker metric positions), Pitch movement (interval size) and Tension (harmonic freedom). Change amount applies to Evolve. More controls exposes pitch/rhythmic variety and the combined brightness, energy and surprise biases. Character guides the next search; Swing, Gate and Humanize affect playback/export immediately. Pitch movement now has independent automation; Dynamics controls note-length variety. Existing automation IDs and ranges remain available.
 
@@ -66,7 +66,7 @@ Gold outlines show reference A notes with different positions, pitches or durati
 
 Example: Capture A, edit the ending in Region, press Play, then alternate Hear A and Hear B. Each change can start at the loop boundary.
 
-A/B affects audition output. Export and Drag MIDI always write the displayed phrase, so check its title before exporting.
+A/B affects audition output. Export and dragging the piano roll always write the displayed phrase, so check its title before exporting.
 
 ## 5. Groove and velocity
 GROOVE AND VELOCITY
@@ -88,7 +88,7 @@ BUILD A — A′ — B — A″
 
 Select a useful motif, open Arrange and press Preview arrangement. The result has four consecutive sections: original A, a development A′, an answer B, and an ending A″.
 
-A four-bar source becomes a sixteen-bar sequence. The piano roll shows the entire draft. You can audition it or export it directly with Export or Drag MIDI.
+A four-bar source becomes a sixteen-bar sequence. The piano roll shows the entire draft. You can audition it or export it directly by dragging the piano roll or choosing Export.
 
 Keep preview replaces the selected bank slot with the sequence. Discard returns to the committed phrase. Note editing and generation are disabled while a draft is pending; first keep or discard it. A draft is temporary: keep or export it before closing the project.
 
@@ -116,14 +116,14 @@ Capture A before starting for easy comparison. Pin important sources and use Sav
 ## 8. Studio One and shortcuts
 STUDIO ONE AND SHORTCUTS
 
-Play through Internal sound, then drag Drag MIDI onto your instrument track in Studio One. Export saves a standard MIDI file for manual import.
+Play through Internal sound, then drag the piano roll onto your instrument track in Studio One. Export saves a standard MIDI file for manual import.
 
-Follow DAW synchronises playback position, tempo, start and stop with the host. Play automatically disables Follow DAW and enables Internal sound for independent preview. Turn Follow DAW off for MIDI-note triggering too. Disable Internal sound when another instrument receives the MIDI output. MIDI routing availability depends on the plugin format and host setup.
+Follow DAW synchronises playback position, tempo, start and stop with the host. With the DAW stopped, Play or a bank key starts from beat one at the project tempo. DAW Play takes over at the song position and DAW Stop ends playback. Disable Internal sound when another instrument receives the MIDI output. MIDI routing availability depends on the plugin format and host setup.
 
 In the conventional melody bank, hold MIDI notes 48–59 to trigger variations 1–12.
 MIDI 60–127: transpose; 60 means original pitch. DAW octave names may differ.
 
-Space: Play / Stop (Play enables the internal sound and turns Follow DAW off).
+Space: Play / Stop (Play enables the internal sound).
 Cmd/Ctrl+Z: Undo.
 Cmd/Ctrl+Shift+Z: Redo.
 Esc: close the guide; outside it, Stop all.
@@ -146,7 +146,7 @@ MIDI output:
 Pitch bend (mono): channel 1, for a single melody voice. Set the receiving synth's bend range to the Bend value. Overlapping notes may share the new bend during the preceding note's release.
 MPE: one note per channel 2–16, at ±48. The receiving instrument must support MPE.
 
-Export and Drag MIDI include the tuning messages. Internal preview needs no MIDI setup. Chords stay in 12-TET and use a separate sound layer, so melody pitch bends do not detune them. Enable With chords on Melody to hear both layers together.
+Export and dragging the piano roll include the tuning messages. Internal preview needs no MIDI setup. Chords stay in 12-TET and use a separate sound layer, so melody pitch bends do not detune them. Enable With chords on Melody to hear both layers together.
 
 MELODY AND CHORDS IN ANOTHER TUNING
 
@@ -198,7 +198,7 @@ Chords for this melody works the other way round from Adapt melody: it fits a ch
 
 The triangular Play button below the chord piano roll plays the chords alone; the square Stop ends preview. On Melody, enable With chords and press Play to hear both layers together. Switching tabs does not stop playback.
 
-Drag the Chords piano roll or Drag chord MIDI for the chord part. Drag the Melody piano roll for the melody. Export saves the displayed inversions and register. Each layer remains a separate MIDI export. Chords use 12-TET even with Micro on; internal preview gives them a separate sound layer so melody pitch bends do not detune them. The progression and voicings are saved with the bank and DAW project.
+Drag the Chords piano roll for the chord part. Drag the Melody piano roll for the melody. Export saves the displayed inversions and register. Each layer remains a separate MIDI export. Chords use 12-TET even with Micro on; internal preview gives them a separate sound layer so melody pitch bends do not detune them. The progression and voicings are saved with the bank and DAW project.
 
 Length also offers 3, 6, 12 and 16 bars. Chord names add m7b5, dim7, 6, m6, add9, 9 and maj9, still as four voices. Scales add Phrygian, Locrian, melodic minor, whole tone, blues and Phrygian dominant. Rhythm shape can be even, long-short or short-long. Melody + chords writes MIDI type 1: the melody on track 1 and the exact chord voices on track 2. Chord MIDI output is off by default; when enabled it sends those voices on channel 16 and stays off while MPE uses channels 2-16.
 
@@ -233,3 +233,15 @@ The experimental local AI provider needs a separately prepared runtime. Run scri
 
 ## Interface size
 The UI percentage beside the language button opens zoom and Fit screen on every workspace, including during playback. The choice is remembered locally. Internal sound can be off while both melody MIDI and Chord MIDI feed external instruments; Chord MIDI uses channel 16 and stays unavailable while MPE uses channels 2–16.
+
+## Send MIDI to another VST in Studio One / Studio Pro
+
+1. Insert Genetic Composer VST3 on the first instrument track. Set its input to your keyboard and enable Monitor (speaker icon).
+
+2. Load a synth on a second instrument track. Open its Inspector (F4), set Input to the Genetic Composer instance and Output to the synth. Keep Monitor enabled on both tracks. Start with the synth receiving all MIDI channels.
+
+3. Generate a bank and play the DAW with Follow DAW enabled. You can also trigger a riff with the transport stopped. After Build family, MIDI notes 48–59 launch looping riffs and notes 60 and above transpose them. Disable Internal sound to hear only the receiving synth. Local Play enables Internal sound again.
+
+In ordinary MIDI mode the melody uses channel 1 and family bass uses channel 15. For separate sounds, use two receiving tracks with Genetic Composer as their input and select the corresponding channel on each. MPE needs a receiver configured for the MPE zone.
+
+If the synth plays only the key you press, check that the receiving track's Input is Genetic Composer. If the generator is missing from the list, check the VST3 format. Dragging the piano roll transfers a finished clip to the synth track.

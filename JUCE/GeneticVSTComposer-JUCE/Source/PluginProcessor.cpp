@@ -541,7 +541,6 @@ void Processor::startAudition() {
     compositionRequested.store(false);
     compositionSourceSelected.store(false);
     chordPreview.store(false);
-    setParameter("follow", 0);
     setParameter("monitor", 1);
     if (param("volume") <= 0)
         setParameter("volume", 0.65f);
@@ -556,7 +555,6 @@ void Processor::startChordAudition() {
         setStatus("Generate or enter chords before auditioning them.");
         return;
     }
-    setParameter("follow", 0);
     setParameter("monitor", 1);
     if (param("volume") <= 0)
         setParameter("volume", 0.65f);

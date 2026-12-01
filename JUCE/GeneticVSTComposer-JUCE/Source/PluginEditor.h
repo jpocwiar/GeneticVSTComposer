@@ -28,31 +28,6 @@ class VariationButton : public juce::Button {
     composer::Clip clip;
     juce::TextButton pin{"+"};
 };
-class MidiDragButton : public juce::TextButton {
-  public:
-    MidiDragButton() : TextButton("Drag MIDI") {}
-    void mouseDrag(const juce::MouseEvent& e) override {
-        if (!dragged && e.getDistanceFromDragStart() > 5) {
-            dragged = true;
-            if (onDrag)
-                onDrag();
-        }
-    }
-    void mouseDown(const juce::MouseEvent& e) override {
-        dragged = false;
-        TextButton::mouseDown(e);
-    }
-    void mouseUp(const juce::MouseEvent& e) override {
-        if (dragged)
-            setState(juce::Button::buttonNormal);
-        else
-            TextButton::mouseUp(e);
-    }
-    std::function<void()> onDrag;
-
-  private:
-    bool dragged = false;
-};
 class ComposerGuide;
 class ChordComposerPanel;
 class MicrotonalComposerPanel;
@@ -70,7 +45,8 @@ class GeneticVSTComposerJUCEAudioProcessorEditor : public juce::AudioProcessorEd
                                                    private juce::Timer,
                                                    public juce::FileDragAndDropTarget {
   public:
-    explicit GeneticVSTComposerJUCEAudioProcessorEditor(GeneticVSTComposerJUCEAudioProcessor&);
+    explicit GeneticVSTComposerJUCEAudioProcessorEditor(GeneticVSTComposerJUCEAudioProcessor&,
+        BankPresetLibrary library = BankPresetLibrary{});
     ~GeneticVSTComposerJUCEAudioProcessorEditor() override;
     void paint(juce::Graphics&) override;
     void resized() override;
@@ -104,7 +80,7 @@ class GeneticVSTComposerJUCEAudioProcessorEditor : public juce::AudioProcessorEd
     std::array<std::unique_ptr<VariationButton>, 12> variants;
     juce::TextButton preset{"Bank presets..."};
     BankPresetLibrary presetLibrary;
-    std::unique_ptr<juce::AlertWindow> presetDialog;
+    std::unique_ptr<juce::Component> presetDialog;
     juce::ComboBox root, scale, bars, grid, meter, grouping, mode, phraseType, harmony, quality,
         auditionSound, arrangementForm;
     juce::TextButton melodyTab{"Melody"}, chordsTab{"Chords"}, microtonalTab{"Microtonal"}, composeTab{"Compose"};
@@ -134,8 +110,7 @@ class GeneticVSTComposerJUCEAudioProcessorEditor : public juce::AudioProcessorEd
     TransportButton play;
     juce::TextButton undo{"Undo"}, redo{"Redo"}, save{"Save as..."}, load{"Open..."};
     juce::TextButton import{"Import MIDI"}, exportBoth{"Melody + chords"}, exportFile{"Export..."}, help{"?"};
-    MidiDragButton drag;
-    juce::Label status, phraseTitle, phraseInfo, tempoInfo;
+    juce::Label hostTempoReadout, status, phraseTitle, phraseInfo, tempoInfo;
     juce::TextButton captureA{"Capture A"}, compare{"Hear A"}, clearA{"Clear A"};
     juce::Label playbackInfo, workflowInfo, regionInfo;
     std::array<juce::TextButton, 7> workflowTabs;
@@ -194,7 +169,7 @@ class GeneticVSTComposerJUCEAudioProcessorEditor : public juce::AudioProcessorEd
     float layoutZoom() const noexcept;
     void showInterfaceSizeMenu();
     juce::String tr(const juce::String&) const;
-    void startMidiDrag(juce::Component* source = nullptr);
+    void startMidiDrag();
     void refresh();
     void updateWorkflow();
     void updateMainPage();

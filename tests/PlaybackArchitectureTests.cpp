@@ -224,12 +224,14 @@ void testChaseToggleAndLifecycle() {
 }
 
 struct PlayHead : juce::AudioPlayHead {
-    double beat = 0;
+    double beat = 0, bpm = 120;
+    int numerator = 4, denominator = 4;
     bool playing = true;
     juce::Optional<PositionInfo> getPosition() const override {
         PositionInfo position;
         position.setPpqPosition(beat);
-        position.setBpm(120);
+        position.setBpm(bpm);
+        position.setTimeSignature(TimeSignature{numerator, denominator});
         position.setIsPlaying(playing);
         return position;
     }
@@ -582,7 +584,75 @@ void testRegionLoop(int output) {
     check(!processor->isPlaying() && noNotes(processor->visualState()), "panic left range notes held");
 }
 
+static void testAuditionAndDraggedMidiUseHostClock(int numerator, int denominator, double bpm) {
+    auto p = std::make_unique<Processor>();
+    PlayHead host;
+    host.bpm = bpm;
+    host.beat = 13.75;
+    host.numerator = numerator;
+    host.denominator = denominator;
+    host.playing = false;
+    p->setPlayHead(&host);
+    p->prepareToPlay(48000, blockSize);
+    parameter(*p, "tempo", 120);
+    Frame frame;
+    process(*p, frame);
+    composer::Clip clip;
+    clip.numerator = numerator;
+    clip.denominator = denominator;
+    clip.length = numerator * 4.0 / denominator;
+    clip.count = 3;
+    clip.notes[0] = {0, 0.25, 60, 100};
+    clip.notes[1] = {0.5, 0.125, 64, 80};
+    clip.notes[2] = {clip.length - 0.75, 0.5, 67, 94};
+    p->setClip(0, clip);
+    p->selectClip(0);
+    p->startAudition();
+    juce::TemporaryFile file(".mid");
+    check(p->exportMidi(file.getFile()).wasOk(), "graph MIDI export failed");
+    juce::MidiFile smf;
+    auto stream = file.getFile().createInputStream();
+    check(stream && smf.readFrom(*stream), "graph MIDI file unreadable");
+    bool foundTempo = false, foundMeter = false;
+    std::vector<std::pair<int, double>> notes;
+    for (const auto* event : *smf.getTrack(0)) {
+        auto& m = event->message;
+        if (m.isTempoMetaEvent()) foundTempo = std::abs(m.getTempoSecondsPerQuarterNote() - 60.0/bpm) < 1e-6;
+        if (m.isTimeSignatureMetaEvent()) {
+            int n, d;
+            m.getTimeSignatureInfo(n, d);
+            foundMeter = n == numerator && d == denominator;
+        }
+        if (m.isNoteOn()) notes.emplace_back(m.getNoteNumber(), m.getTimeStamp()/smf.getTimeFormat());
+    }
+    check(foundTempo && foundMeter && notes.size() == 3, "dragged MIDI tempo, meter or notes differ");
+    const double samplesPerQuarter = 48000 * 60 / bpm;
+    size_t index = 0;
+    for (int offset=0; offset < clip.length*samplesPerQuarter + blockSize; offset+=blockSize) {
+        process(*p, frame);
+        for (auto event : frame.midi) if (const auto m=event.getMessage(); m.isNoteOn()) {
+            check(index <= notes.size(), "extra audition notes");
+            const auto [pitch, beat]=notes[index % notes.size()];
+            const double loop=index == notes.size() ? clip.length : 0.;
+            check(pitch == m.getNoteNumber() && std::abs(offset + event.samplePosition - (loop+beat)*samplesPerQuarter)<=1.01,
+                  "audition and dragged MIDI disagree on pitch, quarter position or loop duration");
+            ++index;
+        }
+    }
+    check(index == 4 && p->tempo() == bpm, "audition missed a loop downbeat or used local BPM");
+    host.playing = true;
+    host.beat = 1.5;
+    process(*p, frame);
+    check(std::abs(p->playPosition()-(1.5+blockSize/samplesPerQuarter))<1e-7, "DAW Play did not take over");
+    host.playing = false;
+    process(*p, frame);
+    check(!p->isPlaying(), "DAW Stop left local audition running");
+    p->setPlayHead(nullptr);
+}
+
 void runPlaybackArchitectureTests() {
+    testAuditionAndDraggedMidiUseHostClock(5, 4, 60);
+    testAuditionAndDraggedMidiUseHostClock(7, 8, 156.25);
     for (int output = 0; output < 3; ++output)
         testRegionLoop(output);
     Processor defaults;

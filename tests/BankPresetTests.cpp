@@ -127,7 +127,7 @@ void runBankPresetTests(const juce::File& screenshots) {
 
     p->setInterfaceLanguage(1);
     p->setMicrotonalMode(false);
-    auto editor = std::make_unique<GeneticVSTComposerJUCEAudioProcessorEditor>(*p);
+    auto editor = std::make_unique<GeneticVSTComposerJUCEAudioProcessorEditor>(*p, library);
     editor->setVisible(true);
     juce::Button* save = nullptr;
     juce::Button* selector = nullptr;
@@ -154,17 +154,57 @@ void runBankPresetTests(const juce::File& screenshots) {
     editor->filesDropped({saved.getFullPathName()}, 0, 0);
     check(p->isMicrotonalMode(), "file import changed the restored workspace");
     save->onClick();
-    auto* dialog = dynamic_cast<juce::AlertWindow*>(juce::ModalComponentManager::getInstance()->getModalComponent(0));
-    check(dialog && dialog->getTextEditorContents("name") == name, "save dialog did not suggest current name");
-    auto* input = dialog->getTextEditor("name");
+    auto clickFormButton = [&](juce::Button* button) {
+        const auto centre = button->getLocalBounds().getCentre();
+        auto* hit = editor->getComponentAt(editor->getLocalPoint(button, centre));
+        check(hit == button && !hit->isCurrentlyBlockedByAnotherModalComponent(),
+              "preset button is covered or blocked inside the host editor");
+        const auto now = juce::Time::getCurrentTime();
+        const auto point = centre.toFloat();
+        const juce::MouseEvent e{juce::Desktop::getInstance().getMainMouseSource(), point,
+            juce::ModifierKeys::leftButtonModifier, 1, 0, 0, 0, 0, hit, hit, now, point, now, 1, false};
+        hit->mouseDown(e);
+        hit->mouseUp(e);
+    };
+    auto openForm = [&] {
+        auto* form = editor->findChildWithID("bankPresetForm");
+        check(form && form->isVisible(), "save form did not open inside the plugin");
+        return form;
+    };
+    auto* dialog = openForm();
+    auto* input = dynamic_cast<juce::TextEditor*>(dialog->findChildWithID("presetName"));
+    auto* confirm = dynamic_cast<juce::Button*>(dialog->findChildWithID("presetSave"));
+    auto* cancel = dynamic_cast<juce::Button*>(dialog->findChildWithID("presetCancel"));
+    check(input && confirm && cancel && input->getText() == name, "save form controls or name missing");
     input->setText("../escape", false);
     input->onTextChange();
-    check(!dialog->getButton(0)->isEnabled(), "save dialog accepted unsafe name");
-    input->setText(juce::String::fromUTF8("Wieczorny riff"), false);
+    check(!confirm->isEnabled(), "save form accepted unsafe name");
+    const juce::String fresh = "Wieczorny riff";
+    input->setText(fresh, false);
     input->onTextChange();
-    check(dialog->getButton(0)->isEnabled(), "save dialog rejected valid name");
+    check(confirm->isEnabled(), "save form rejected valid name");
     snapshot(*dialog, screenshots, "save-preset-pl.png");
-    dialog->exitModalState(0);
-    // Closing an editor with an outstanding dialog must release its modal state safely.
+    clickFormButton(cancel);
+    check(!dialog->isVisible() && library.find(fresh) == juce::File(), "Cancel did not dismiss without saving");
+    save->onClick();
+    dialog = openForm();
+    input = dynamic_cast<juce::TextEditor*>(dialog->findChildWithID("presetName"));
+    input->setText(fresh, false);
+    input->onTextChange();
+    clickFormButton(dynamic_cast<juce::Button*>(dialog->findChildWithID("presetSave")));
+    check(!dialog->isVisible() && library.find(fresh).existsAsFile() && p->bankPresetName() == fresh,
+          "Save did not commit and dismiss");
+    save->onClick();
+    dialog = openForm();
+    input = dynamic_cast<juce::TextEditor*>(dialog->findChildWithID("presetName"));
+    input->onReturnKey();
+    check(dialog->isVisible(), "overwrite lacked confirmation");
+    input->onReturnKey();
+    check(!dialog->isVisible(), "confirmed overwrite did not dismiss");
+    save->onClick();
+    dialog = openForm();
+    dynamic_cast<juce::TextEditor*>(dialog->findChildWithID("presetName"))->onEscapeKey();
+    check(!dialog->isVisible(), "Escape did not dismiss");
+    save->onClick();
     editor.reset();
 }

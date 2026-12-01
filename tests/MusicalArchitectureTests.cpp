@@ -1,4 +1,5 @@
 #include "ComposerEngine.h"
+#include "RiffFamily.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -76,6 +77,100 @@ void runMusicalArchitectureTests() {
           "last-to-first melodic interval was omitted");
 
     std::atomic<bool> cancelled{false};
+    {
+        Settings meter;
+        meter.numerator = 5;
+        meter.groupCount = 2;
+        meter.groups = {3, 2};
+        meter.bars = 2;
+        meter.quality = 0;
+        meter.seed = 19;
+        Clip theme;
+        theme.length = 10;
+        theme.numerator = 5;
+        theme.groupCount = 2;
+        theme.groups = meter.groups;
+        theme.riffKey = 0;
+        const Note bar[]{{0, 1, 60},       {1, .5, 62},   {1.5, .5, 60}, {2, .25, 60},
+                         {2.75, .125, 62}, {3, .875, 65}, {4, .5, 64},   {4.5, .5, 60}};
+        for (int repeat = 0; repeat < 2; ++repeat)
+            for (auto n : bar) {
+                n.start += 5 * repeat;
+                n.pitch += 2 * repeat;
+                theme.notes[theme.count++] = n;
+            }
+        const auto figure = findRiffGesture(theme, meter, 5);
+        check(figure.first == 3 && figure.strength > .5, "riff missed the pickup into beat four");
+        const auto sparse = searchRiffPart(theme, theme, RiffKey::Sparse, meter, cancelled);
+        check(sparse.count < theme.count, "protecting the gesture left no room to thin the riff");
+        for (int index : {3, 4, 5, 11, 12, 13}) {
+            const auto& n = theme.notes[index];
+            check(std::any_of(
+                      sparse.notes.begin(), sparse.notes.begin() + sparse.count,
+                      [&](const Note& kept) { return kept.start == n.start && kept.duration == n.duration; }),
+                  "sparse role lost a defining attack or filled its rest");
+        }
+        // Equally large pitch edits inside and outside the second return differ only in hook identity.
+        RiffObjective objective{RiffKey::Sparse, theme, theme, {3, 11}};
+        auto inside = theme, outside = theme;
+        inside.notes[12].pitch += 5;
+        outside.notes[10].pitch += 5;
+        check(riffRoleScore(outside, objective, meter) > riffRoleScore(inside, objective, meter) + .2,
+              "a later return of the gesture had no special weight in family selection");
+        Clip twoNotes = theme;
+        twoNotes.count = 2;
+        check(findRiffGesture(twoNotes, meter, 5).first < 0, "two-note riff acquired an invented pickup");
+
+        auto bass = riffBass(theme, meter, false);
+        check(bass.count > 1 && bass.notes[0].duration < 3 &&
+                  std::any_of(
+                      bass.notes.begin(), bass.notes.begin() + bass.count,
+                      [](const Note& n) { return n.start == 3; }),
+              "bass missed the 3+2 reentry");
+        Clip legato = theme;
+        legato.count = 2;
+        legato.length = 5;
+        legato.notes[0] = {0, 4, 60};
+        legato.notes[1] = {4, 1, 65};
+        std::string error;
+        check(parseHarmony("Cm:3 Fm:2", meter.harmony, error), "articulation harmony fixture");
+        bass = riffBass(legato, meter, false);
+        check(bass.notes[0].duration == 3 && bass.notes[1].pitch % 12 == 5,
+              "bass cut a sustained line crossing a change of harmony");
+        legato.notes[0].duration = .5;
+        bass = riffBass(legato, meter, false);
+        check(bass.notes[0].duration == .5 && bass.notes[1].start == 3 && bass.notes[1].duration > 0,
+              "bass filled the riff's rest or missed the chord during it");
+        const auto roots = riffBass(legato, meter, true);
+        check(roots.count == 2 && roots.notes[0].duration == 3 && roots.notes[1].duration == 2,
+              "root pedal lost its sustained articulation");
+        meter.harmony = {};
+        meter.numerator = 7;
+        meter.denominator = meter.groupUnit = 8;
+        meter.groupCount = 3;
+        meter.groups = {2, 2, 3};
+        bool variedRelease = false;
+        for (int seed = 1; seed <= 4; ++seed) {
+            meter.seed = seed;
+            const auto riff = generate(meter, nullptr, cancelled).front();
+            const auto hook = findRiffGesture(riff, meter, 3.5);
+            if (hook.first < 0)
+                continue;
+            for (int i = 0; i < riff.count && riff.notes[i].start < 3.5; ++i) {
+                const auto& n = riff.notes[i];
+                const auto pos =
+                    std::find_if(riff.notes.begin(), riff.notes.begin() + riff.count,
+                                 [&](const Note& other) { return other.start == n.start + 3.5; });
+                if (pos == riff.notes.begin() + riff.count)
+                    continue;
+                if (i >= hook.first && i <= hook.first + 2)
+                    check(pos->duration == n.duration, "alternate return cut the riff gesture");
+                else if (pos->duration < n.duration)
+                    variedRelease = true;
+            }
+        }
+        check(variedRelease, "fresh 7/8 themes never varied an articulation outside the gesture");
+    }
     // Regressions for the sparse 2.5 search: healthy defaults must make active
     // phrases across seeds, while a deliberately low Density remains useful.
     for (int type = 0; type < 3; ++type) {

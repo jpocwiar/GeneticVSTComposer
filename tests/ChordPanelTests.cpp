@@ -142,7 +142,7 @@ void checkLayout(ChordComposerPanel& panel) {
     }
     std::vector<juce::Rectangle<int>> actionBounds;
     for (const char* name : {"New chords only", "Adapt melody", "Melody from these chords", "New chords + melody", "Chords for this melody", "Revoice",
-                             "Play", "Play together", "Drag chord MIDI", "Export..."}) {
+                             "Play", "Play together", "Export..."}) {
         auto* button = findButton(panel, name);
         check(button != nullptr, "chord panel primary action missing");
         visibleInside(*button);

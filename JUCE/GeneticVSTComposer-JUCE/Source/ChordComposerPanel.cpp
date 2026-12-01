@@ -95,7 +95,6 @@ struct ChordComposerPanel::Impl : public juce::Component {
         newPair{"New chords + melody"}, harmonize{"Chords for this melody"}, revoice{"Revoice"}, melodySettings{"Melody settings"},
         exportFile{"Export..."}, help{"?"}, adaptMelody{"Adapt melody"};
     TransportButton audition, together;
-    MidiDragButton drag;
     PianoRoll roll;
     ChordCards cards;
     juce::Viewport cardViewport;
@@ -117,7 +116,7 @@ struct ChordComposerPanel::Impl : public juce::Component {
                  &originality, &colour, &mood, &centre, &rhythm, &rhythmShape, &voicing, &length,
                  &key, &character,
                  &scale,          &resolve,      &generateChords, &generateMelody,  &newPair, &revoice,
-                 &melodySettings, &adaptMelody, &harmonize,  &audition,     &together,       &exportFile,      &help,    &drag,
+                 &melodySettings, &adaptMelody, &harmonize,  &audition,     &together,       &exportFile,      &help,
                  &roll,           &cardViewport, &context,        &status})
             addAndMakeVisible(component);
         for (auto* label : {&context, &status}) {
@@ -239,10 +238,6 @@ struct ChordComposerPanel::Impl : public juce::Component {
         };
         revoice.setTooltip("Keep every chord and its timing; find new registers and inversions using "
                            "the current voicing and centre settings.");
-        drag.setButtonText("Drag chord MIDI");
-        drag.setColour(juce::TextButton::textColourOffId, palette::teal);
-        drag.setTooltip("Drag to another instrument track. The MIDI contains the exact chord voices "
-                        "shown below, including their inversions. Click to save a MIDI file.");
         audition.setTooltip("Hear this chord sequence with the internal audition sound. Double-click "
                             "the chord piano roll for the same action.");
         together.setButtonText("Play together");
@@ -313,8 +308,6 @@ struct ChordComposerPanel::Impl : public juce::Component {
             refresh();
         };
         exportFile.onClick = [this] { chooseExport(); };
-        drag.onClick = [this] { chooseExport(); };
-        drag.onDrag = [this] { startDrag(&drag); };
         help.onClick = [this] {
             if (owner.onShowHelp)
                 owner.onShowHelp();
@@ -331,7 +324,7 @@ struct ChordComposerPanel::Impl : public juce::Component {
                     "4. Melody from these chords keeps the sequence and generates a full-length bank. New "
                     "chords + melody creates both. On Melody, enable "
                     "With chords and press Play to hear both layers together.\n\n"
-                    "5. Drag the chord piano roll or Drag chord MIDI to a separate instrument track. "
+                    "5. Drag the chord piano roll to a separate instrument track. "
                     "Export saves the same notes to a MIDI file.\n\n"
                     "A slash name shows the actual bass: C/E means a C chord with E at the bottom. "
                     "Chord MIDI uses standard 12-tone equal temperament, even when the melody uses Micro.");
@@ -409,7 +402,6 @@ struct ChordComposerPanel::Impl : public juce::Component {
                                               : "Melody from these chords"));
         audition.setEnabled(chordCount > 0);
         together.setEnabled(chordCount > 0 && processor.displayedClip().count > 0);
-        drag.setEnabled(chordCount > 0);
         exportFile.setEnabled(chordCount > 0);
         const bool hearingChords = !processor.isCompositionPlaying() && processor.audibleChordLayer();
         audition.setPlaying(processor.isAuditioningChords() && processor.previewRequested());
@@ -427,7 +419,6 @@ struct ChordComposerPanel::Impl : public juce::Component {
         melodySettings.setButtonText(text("Melody settings"));
         exportFile.setButtonText(text("Export..."));
         resolve.setButtonText(text("Resolve to tonic"));
-        drag.setButtonText(text("Drag chord MIDI"));
         audition.setButtonText(text(audition.getButtonText()));
         roll.setInterfaceLanguage(processor.interfaceLanguageIndex());
         const double position = hearingChords && processor.isPlaying() ? processor.chordPlayPosition() : -1.0;
@@ -515,7 +506,6 @@ struct ChordComposerPanel::Impl : public juce::Component {
         roll.setBounds(20, 420, w - 40, std::max(135, h - 536));
         audition.setBounds(20, h - 104, 86, 31);
         together.setBounds(116, h - 104, 160, 31);
-        drag.setBounds(w - 262, h - 104, 146, 31);
         exportFile.setBounds(w - 106, h - 104, 86, 31);
         status.setBounds(20, h - 30, w - 40, 23);
     }

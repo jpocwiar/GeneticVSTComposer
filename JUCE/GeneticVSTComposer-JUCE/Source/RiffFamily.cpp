@@ -9,7 +9,80 @@ const char* riffKeyName(int key) {
                                          "Ostinato", "Answer", "Falling", "Intro",   "Lift",  "Close"};
     return key >= 0 && key < slotCount ? names[key] : "";
 }
+
+RiffGesture findRiffGesture(const Clip& c, const Settings& s, double cellLength) {
+    RiffGesture best;
+    const double beat = 4.0 / c.denominator;
+    for (int i = 0; i + 2 < c.count; ++i) {
+        const auto& a = c.notes[i];
+        const auto& b = c.notes[i + 1];
+        const auto& landing = c.notes[i + 2];
+        if (landing.start >= cellLength - 1.e-8)
+            break;
+        const double first = b.start - a.start, second = landing.start - b.start;
+        if (first <= 0 || second <= 0 || first + second > 4 * beat)
+            continue;
+        // Spacing, a short attack leading into a longer note, or silence within the figure
+        // can each identify it, including when all three notes have the same pitch.
+        const double spacing = std::abs(first - second) / std::max(first, second);
+        const double held = std::clamp((landing.duration - b.duration) / beat, 0., 1.);
+        const double breath = std::max(std::clamp((first - a.duration) / first, 0., 1.),
+                                       std::clamp((second - b.duration) / second, 0., 1.));
+        const double accent = metricWeight(landing.start, s) >= 2 ? 1. : (i == 0 ? .5 : 0.);
+        const double firstStep = b.pitch - a.pitch + (b.cents - a.cents) / 100.;
+        const double secondStep = landing.pitch - b.pitch + (landing.cents - b.cents) / 100.;
+        const double turn = firstStep * secondStep <= 0
+                                ? std::min(1., std::max(std::abs(firstStep), std::abs(secondStep)) / 5.)
+                                : 0.;
+        const double strength = .26 * spacing + .22 * held + .22 * breath + .18 * accent + .12 * turn;
+        if (best.first < 0 || strength > best.strength)
+            best = {i, strength};
+    }
+    return best;
+}
 namespace {
+constexpr double onsetTolerance = .00001;
+// Include returns of the gesture at the same place in subsequent cells, also over a new chord.
+std::vector<int> gestureStarts(const Clip& theme, RiffGesture gesture, double cell) {
+    std::vector<int> starts;
+    if (gesture.first < 0 || cell <= 0)
+        return starts;
+    const auto* model = &theme.notes[gesture.first];
+    for (int i = gesture.first; i + 2 < theme.count; ++i) {
+        const auto* n = &theme.notes[i];
+        const double offset = n[0].start - model[0].start;
+        if (std::abs(std::remainder(offset, cell)) < onsetTolerance &&
+            std::abs(n[1].start - model[1].start - offset) < onsetTolerance &&
+            std::abs(n[2].start - model[2].start - offset) < onsetTolerance)
+            starts.push_back(i);
+    }
+    return starts;
+}
+
+double gestureIdentity(const Clip& c, const Note* model) {
+    const auto end = c.notes.begin() + c.count;
+    auto it = std::lower_bound(c.notes.begin(), end, model[0].start - onsetTolerance,
+                               [](const Note& n, double t) { return n.start < t; });
+    double match = 0;
+    for (int i = 0; i < 2; ++i) {
+        if (it == end || std::abs(it->start - model[i].start) > onsetTolerance)
+            break;
+        const auto& n = *it++;
+        if (it == end || std::abs(it->start - model[i + 1].start) > onsetTolerance)
+            break;
+        const double span = it->start - n.start;
+        if (span <= 0)
+            break;
+        const int step = 100 * (it->pitch - n.pitch) + it->cents - n.cents;
+        const int original =
+            100 * (model[i + 1].pitch - model[i].pitch) + model[i + 1].cents - model[i].cents;
+        const double interval = std::max(0., 1. - std::abs(step - original) / 500.);
+        const double gate = std::max(
+            0., 1. - std::abs(std::min(span, n.duration) - std::min(span, model[i].duration)) / span);
+        match += .5 * (.6 * interval + .4 * gate);
+    }
+    return match;
+}
 void useMeter(Settings& s, const Clip& c) {
     s.numerator = c.numerator;
     s.denominator = c.denominator;
@@ -47,8 +120,12 @@ void regroup(Clip& c) {
     c.groupCount = 2;
     c.groupUnit = c.denominator;
 }
-Clip rolePattern(const Clip& theme, const Clip& call, RiffKey key, Settings& s) {
+Clip rolePattern(const Clip& theme, const Clip& call, RiffKey key, Settings& s,
+                 const std::vector<int>& starts) {
     Clip c = theme;
+    std::array<bool, maxNotes> gesture{};
+    for (const int i : starts)
+        gesture[i] = gesture[i + 1] = gesture[i + 2] = true;
     const bool keepTime = s.lockRhythm || s.mode == 2;
     const bool locked = std::any_of(theme.notes.begin(), theme.notes.begin() + theme.count,
                                     [](const Note& n) { return n.locked; });
@@ -128,8 +205,13 @@ Clip rolePattern(const Clip& theme, const Clip& call, RiffKey key, Settings& s) 
         for (int i = 0; i < theme.count; ++i) {
             auto n = theme.notes[i];
             c.notes[c.count++] = n;
-            if (!n.locked && n.start >= lastGroupStart(theme) && n.duration >= 2 * c.grid &&
-                c.count + theme.count - i < maxNotes) {
+            if (gesture[i] || n.locked)
+                continue;
+            if (i + 1 < theme.count && metricWeight(theme.notes[i + 1].start, s) >= 2 &&
+                std::abs(theme.notes[i + 1].start - n.start - n.duration) < c.grid * .5) {
+                c.notes[c.count - 1].duration -= std::min(c.grid, n.duration * .3);
+            } else if (n.start >= lastGroupStart(theme) && n.duration >= 2 * c.grid &&
+                       c.count + theme.count - i < maxNotes) {
                 const double split = n.duration - c.grid;
                 c.notes[c.count - 1].duration = split;
                 n.start += split;
@@ -139,10 +221,12 @@ Clip rolePattern(const Clip& theme, const Clip& call, RiffKey key, Settings& s) 
         }
     }
     int count = 0;
+    std::array<bool, maxNotes> keepDuration{};
+    const bool thin = key == RiffKey::Sparse || key == RiffKey::Intro;
     for (int i = 0; i < c.count; ++i) {
         auto n = c.notes[i];
         const int weight = metricWeight(n.start, s);
-        if (i && !n.locked && !s.lockRhythm && s.mode != 2 &&
+        if (i && !gesture[i] && !n.locked && !keepTime &&
             ((key == RiffKey::Sparse && weight < 3 && (weight < 2 || i % 2) &&
               (i % 2 || n.duration <= c.grid)) ||
              (key == RiffKey::Intro && i % 2 && weight < 3)))
@@ -160,6 +244,8 @@ Clip rolePattern(const Clip& theme, const Clip& call, RiffKey key, Settings& s) 
                 n.cents = 0;
             }
         }
+        if (thin)
+            keepDuration[count] = gesture[i];
         c.notes[count++] = n;
     }
     c.count = count;
@@ -168,7 +254,7 @@ Clip rolePattern(const Clip& theme, const Clip& call, RiffKey key, Settings& s) 
         if (n.locked)
             continue;
         const double room = (i + 1 < count ? c.notes[i + 1].start : c.length) - n.start;
-        if (!keepTime && room > 0 &&
+        if (!keepTime && !keepDuration[i] && !(i + 1 < count && keepDuration[i + 1]) && room > 0 &&
             (key == RiffKey::Answer || key == RiffKey::Sparse || key == RiffKey::Intro))
             n.duration =
                 key == RiffKey::Answer ? std::min(room, n.duration) : std::min(room, n.duration * 1.6);
@@ -176,6 +262,28 @@ Clip rolePattern(const Clip& theme, const Clip& call, RiffKey key, Settings& s) 
     if (!keepTime)
         anchor(c);
     return c;
+}
+
+double bassDuration(const Clip& riff, int index, double start, double end, const Settings& s) {
+    const double span = end - start, beat = 4. / riff.denominator;
+    const double audibleRest = std::clamp(riff.grid, beat * .2, beat * .5);
+    const double minHold = std::min(span, beat * .5);
+    double soundingUntil = start;
+    // Follow connected melody notes until its first clear breath. A harmony change in a
+    // melody rest still gets a bass attack long enough to establish the new root.
+    for (int j = index; j < riff.count && riff.notes[j].start < end; ++j) {
+        const auto& n = riff.notes[j];
+        if (n.start - soundingUntil >= audibleRest - 1.e-8)
+            return std::clamp(soundingUntil - start, minHold, span);
+        soundingUntil = std::max(soundingUntil, n.start + n.duration);
+    }
+    if (end - soundingUntil >= audibleRest - 1.e-8)
+        return std::clamp(soundingUntil - start, minHold, span);
+    // Give the next accented entry (including the loop downbeat) space. A melody held
+    // across that boundary can carry the bass legato instead.
+    if (span >= beat && soundingUntil <= end + 1.e-8 && (end == riff.length || metricWeight(end, s) >= 2))
+        return span - std::min(beat * .5, span * .25);
+    return span;
 }
 } // namespace
 
@@ -192,7 +300,14 @@ double riffRoleScore(const Clip& c, const RiffObjective& o, const Settings& s) {
         identity += std::max(0., 1. - std::abs(model.pitch - c.notes[i].pitch) / 7.) *
                     (std::abs(model.start - c.notes[i].start) < .01 ? 1. : .25);
     }
-    double score = 3.0 * identity / std::max(c.count, o.pattern.count);
+    identity /= std::max(c.count, o.pattern.count);
+    double score = 3.0 * identity;
+    if (!o.gestureStarts.empty()) {
+        double returns = 0;
+        for (int i : o.gestureStarts)
+            returns += gestureIdentity(c, &o.theme.notes[i]);
+        score = 1.25 * identity + 1.75 * returns / o.gestureStarts.size();
+    }
     const int root = riffChordRoot(last.start, s) % 12;
     switch (o.key) {
     case RiffKey::Answer:
@@ -237,7 +352,12 @@ Clip searchRiffPart(const Clip& theme, const Clip& call, RiffKey key, Settings s
                     const std::atomic<bool>& stop, const Clip* previous) {
     if (!theme.count || stop.load())
         return {};
-    auto pattern = rolePattern(theme, call, key, s);
+    useMeter(s, theme);
+    const double cell = std::min(theme.length, theme.numerator * 4. / theme.denominator * s.riffCellBars);
+    const bool carryGesture = key == RiffKey::Sparse || key == RiffKey::Drive || key == RiffKey::Intro;
+    const auto gesture = carryGesture ? findRiffGesture(theme, s, cell) : RiffGesture{};
+    auto starts = gestureStarts(theme, gesture, cell);
+    auto pattern = rolePattern(theme, call, key, s, starts);
     if (previous && std::any_of(previous->notes.begin(), previous->notes.begin() + previous->count,
                                 [](const Note& n) { return n.locked; })) {
         // Reserve the musician's edits before admitting generated notes into the monophonic line.
@@ -249,11 +369,10 @@ Clip searchRiffPart(const Clip& theme, const Clip& call, RiffKey key, Settings s
         const int fixed = merged.count;
         for (int i = 0; i < pattern.count && merged.count < maxNotes; ++i) {
             const auto& n = pattern.notes[i];
-            const bool occupied = std::any_of(merged.notes.begin(), merged.notes.begin() + fixed,
-                                              [&](const Note& lock) {
-                                                  return n.start < lock.start + lock.duration &&
-                                                         lock.start < n.start + n.duration;
-                                              });
+            const bool occupied =
+                std::any_of(merged.notes.begin(), merged.notes.begin() + fixed, [&](const Note& lock) {
+                    return n.start < lock.start + lock.duration && lock.start < n.start + n.duration;
+                });
             if (!occupied)
                 merged.notes[merged.count++] = n;
         }
@@ -261,7 +380,7 @@ Clip searchRiffPart(const Clip& theme, const Clip& call, RiffKey key, Settings s
                          [](const Note& a, const Note& b) { return a.start < b.start; });
         pattern = merged;
     }
-    const RiffObjective objective{key, theme, pattern};
+    const RiffObjective objective{key, theme, pattern, std::move(starts)};
     s.riffObjective = &objective;
     s.creative.reset();
     s.phraseType = 0;
@@ -369,7 +488,8 @@ Clip riffBass(const Clip& riff, Settings s, bool roots) {
                 }
             }
         }
-        bass.notes[bass.count++] = {t, end - t, pitch, i == 0 ? 103 : 88, false};
+        const double duration = roots ? end - t : bassDuration(riff, index, t, end, s);
+        bass.notes[bass.count++] = {t, duration, pitch, i == 0 ? 103 : 88, false};
         previous = pitch;
     }
     return bass;

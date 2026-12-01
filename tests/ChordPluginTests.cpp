@@ -437,8 +437,8 @@ void testChordPlaybackAndReturningToMelody() {
     parameter(*p, "monitor", 0);
     parameter(*p, "volume", 0);
     p->startChordAudition();
-    check(p->isAuditioningChords() && p->parameters.getRawParameterValue("follow")->load() == 0,
-          "chord audition did not leave Follow DAW mode");
+    check(p->isAuditioningChords() && p->parameters.getRawParameterValue("follow")->load() == 1,
+          "chord audition disabled the DAW clock");
     int elapsed = 0;
     float peak = 0;
     // Include the next loop's first notes, not just the initial chord.

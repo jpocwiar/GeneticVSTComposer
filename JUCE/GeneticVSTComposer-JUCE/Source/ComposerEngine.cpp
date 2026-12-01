@@ -1463,6 +1463,17 @@ struct Evolution {
         c.count = 0;
         const int anchor = source.notes[0].pitch;
         const int segments = int(std::ceil(c.length / cell - 1e-9));
+        int releaseNote = -1;
+        if (s.phraseType == 0 && segments > 1 && s.space > 0) {
+            const auto gesture = findRiffGesture(source, s, cell);
+            if (gesture.first >= 0) {
+                // Vary one release on alternate returns, leaving the figure and its approach audible.
+                for (int i = 1; i < source.count && source.notes[i].start < cell; ++i)
+                    if ((i < gesture.first - 1 || i > gesture.first + 2) &&
+                        source.notes[i].duration >= grid - 1.e-8 && level(source.notes[i].start) < 2)
+                        releaseNote = i;
+            }
+        }
         for (int segment = 0; segment < segments && c.count < maxNotes; ++segment) {
             const double offset = segment * cell;
             const int section = std::min(3, int(offset / c.length * 4.0 + 1e-8));
@@ -1473,6 +1484,8 @@ struct Evolution {
                 if (n.start >= c.length - 1e-8)
                     break;
                 n.duration = std::min({n.duration, cell - originalStart, c.length - n.start});
+                if (segment % 2 && i == releaseNote)
+                    n.duration -= std::min(grid, n.duration * .4);
                 if (s.mode != 1 && segment) {
                     int desired = n.pitch;
                     if (s.phraseType == 1) {
@@ -1776,11 +1789,23 @@ struct Evolution {
         sanitise(c);
     }
     void mutate(Clip& c, float amount) {
+        RiffGesture moved;
+        int transpose = 0;
+        if (amount > 0 && s.phraseType == 0 && s.mode != 1 && structured() && random() < amount * .6f) {
+            moved = findRiffGesture(c, s, cellLength());
+            transpose = random() < .5f ? -2 : 2;
+        }
         for (int i = 0; i < c.count; ++i) {
             auto& n = c.notes[i];
             if (structured() && n.start >= cellLength() - 1e-8)
                 break;
-            if (!editable(n) || random() >= amount)
+            if (!editable(n))
+                continue;
+            if (moved.first >= 0 && i >= moved.first && i <= moved.first + 2) {
+                setPitch(n, snapPitch(n.pitch + transpose, s.root, s.scale, s.low, s.high), true);
+                continue;
+            }
+            if (random() >= amount)
                 continue;
             if (s.mode != 1)
                 setPitch(n, pitch(n.pitch, n.start), true);
@@ -1949,6 +1974,8 @@ struct Evolution {
                 }
                 add("Riff downbeat", (c.notes[0].start < .001 ? 0.5 : -1.0) + entrance - .6 * rival);
                 add("Riff repetition", musical.repetition * 1.8 + musical.rhythmicRepetition * 0.7);
+                if (!s.riffObjective)
+                    add("Riff gesture", findRiffGesture(c, s, cellLength()).strength * .9);
                 add("Loop leap", -std::max(0.0, musical.loopIntervalCents - 500.0) / 1200.0);
             } else if (s.phraseType == 1) {
                 add("Motif return", musical.motifReturn * 1.5 + musical.rhythmicRepetition * 0.5);
