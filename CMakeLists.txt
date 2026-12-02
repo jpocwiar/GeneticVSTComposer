@@ -92,7 +92,7 @@ target_sources(GeneticComposer PRIVATE
     "${SOURCE_DIR}/ProcessorPlayback.cpp" "${SOURCE_DIR}/ProcessorState.cpp"
     "${SOURCE_DIR}/BankPresetLibrary.h"
     "${SOURCE_DIR}/ProcessorMicrotonal.cpp"
-    "${SOURCE_DIR}/ProcessorComposition.cpp" "${SOURCE_DIR}/CompositionPlayback.cpp"
+    "${SOURCE_DIR}/ProcessorPhraseLayers.cpp" "${SOURCE_DIR}/ProcessorComposition.cpp" "${SOURCE_DIR}/CompositionPlayback.cpp"
     "${SOURCE_DIR}/CompositionPanel.cpp" "${SOURCE_DIR}/CompositionPanel.h"
     "${SOURCE_DIR}/AiMidiProvider.cpp" "${SOURCE_DIR}/AiMidiProvider.h"
     "${SOURCE_DIR}/PluginEditor.cpp" "${SOURCE_DIR}/PluginEditor.h"
@@ -129,7 +129,7 @@ if(BUILD_TESTING)
     target_sources(plugin_tests PRIVATE tests/PluginTests.cpp tests/WorkflowTests.cpp tests/VisualTelemetryTests.cpp
         tests/BankPresetTests.cpp
         tests/MicrotonalLabTests.cpp
-        tests/MicrotonalTests.cpp tests/UsabilityTests.cpp tests/ChordPluginTests.cpp tests/ChordPanelTests.cpp tests/PlaybackArchitectureTests.cpp tests/RenderMusicalExamples.cpp
+        tests/MicrotonalTests.cpp tests/UsabilityTests.cpp tests/ChordPluginTests.cpp tests/ChordPanelTests.cpp tests/PlaybackArchitectureTests.cpp tests/PhraseLayerPlaybackTests.cpp tests/RenderMusicalExamples.cpp
         tests/RealtimeTests.cpp tests/AllocationGuard.cpp tests/ProcessorRegressionTests.cpp
         tests/CompositionPanelTests.cpp tests/CompositionWorkflowTests.cpp tests/CompositionPlaybackTests.cpp
         tests/AiMidiProviderTests.cpp)

@@ -1,4 +1,5 @@
 #include "CompositionTools.h"
+#include "RiffFamily.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -230,6 +231,154 @@ void retainProtected(Clip& result, const Clip& source, const Settings& settings)
     result = merged;
 }
 } // namespace
+
+// Within one search the other parts never change. Integrate their interval costs once so a
+// held candidate note can hear every harmonic change beneath it at constant cost per note.
+class EnsembleContext {
+  public:
+    EnsembleContext(const Clip& melody, const std::vector<Clip>& companions, InstrumentRole role)
+        : frames(std::max(1, int(std::ceil(melody.length * resolution)))), interval(size_t(frames + 1)),
+          onset(size_t(frames + 1)), weight(size_t(frames + 1)) {
+        add(melody, role);
+        for (auto companion : companions) {
+            sanitise(companion);
+            add(companion, role);
+        }
+        // Convert the difference arrays to the sounding ensemble, then to prefix sums.
+        std::array<float, 128> sounding{}, total{};
+        float voices = 0;
+        for (int i = 0; i <= frames; ++i) {
+            voices += weight[size_t(i)];
+            for (int pitch = 0; pitch < 128; ++pitch) {
+                auto& cell = interval[size_t(i)][size_t(pitch)];
+                sounding[size_t(pitch)] += cell;
+                cell = total[size_t(pitch)];
+                total[size_t(pitch)] += sounding[size_t(pitch)] / std::max(1.0f, voices);
+            }
+        }
+    }
+
+    double score(const Clip& clip, const Settings& settings, InstrumentRole role) const {
+        double vertical = 0, duration = 0, jointAttacks = 0, anchors = 0, anchorWeight = 0;
+        for (int i = 0; i < clip.count; ++i) {
+            const auto& note = clip.notes[size_t(i)];
+            const int begin = std::clamp(frame(note.start), 0, frames - 1);
+            const int end = std::clamp(frame(note.start + note.duration), begin + 1, frames);
+            const auto pitch = size_t(note.pitch);
+            const bool strong = metricWeight(note.start, settings) >= 2;
+            const double accent = strong ? 1.45 : 1.0;
+            double fit = interval[size_t(end)][pitch] - interval[size_t(begin)][pitch];
+            if (note.cents) {
+                const auto neighbour = size_t(std::clamp(note.pitch + (note.cents > 0 ? 1 : -1), 0, 127));
+                const double adjacent = interval[size_t(end)][neighbour] - interval[size_t(begin)][neighbour];
+                fit += std::abs(note.cents) * 0.01 * (adjacent - fit);
+            }
+            vertical += accent * fit;
+            duration += accent * (end - begin);
+            jointAttacks += onset[size_t(begin)];
+            if (strong && role == InstrumentRole::Bass) {
+                const int root = riffChordRoot(note.start, settings);
+                anchors += pc(note.pitch - root) == 0 ? 1.0 : pc(note.pitch - root) == 7 ? 0.3 : 0.0;
+                ++anchorWeight;
+            }
+        }
+        const double target = role == InstrumentRole::Bass ? 0.60 : role == InstrumentRole::Riff ? 0.5 : 0.3;
+        return 3.0 * vertical / std::max(1.0, duration)
+               - 1.35 * std::abs(jointAttacks / std::max(1, clip.count) - target)
+               + 0.8 * anchors / std::max(1.0, anchorWeight);
+    }
+
+  private:
+    static constexpr int resolution = 32; // samples of the score per quarter note
+    static int frame(double time) { return int(std::lround(time * resolution)); }
+    int frames;
+    std::vector<std::array<float, 128>> interval;
+    std::vector<float> onset, weight;
+
+    void add(const Clip& track, InstrumentRole role) {
+        constexpr float consonance[] = {0.6f, -1.0f, -0.25f, 0.8f, 0.8f, 0.5f,
+                                         -0.7f, 0.9f, 0.65f, 0.65f, 0.0f, -0.55f};
+        for (int i = 0; i < track.count; ++i) {
+            const auto& note = track.notes[size_t(i)];
+            const int begin = frame(note.start);
+            if (begin >= frames)
+                break;
+            const int end = std::clamp(frame(note.start + note.duration), begin + 1, frames);
+            for (int j = std::max(0, begin - 2); j <= std::min(frames, begin + 2); ++j)
+                onset[size_t(j)] = std::max(onset[size_t(j)], 1.f - std::abs(j - begin) / 3.f);
+            const float loudness = 0.5f + note.velocity / 254.0f;
+            weight[size_t(begin)] += loudness;
+            weight[size_t(end)] -= loudness;
+            for (int pitch = 0; pitch < 128; ++pitch) {
+                const float distance = std::abs(float(actual(note)) - pitch);
+                const int semitones = int(distance);
+                const float fraction = distance - semitones;
+                float fit = consonance[semitones % 12] * (1 - fraction) +
+                            consonance[(semitones + 1) % 12] * fraction;
+                if (distance < 3)
+                    fit -= 0.9f;
+                if (role == InstrumentRole::Bass && pitch >= note.pitch)
+                    fit -= 0.65f;
+                interval[size_t(begin)][size_t(pitch)] += fit * loudness;
+                interval[size_t(end)][size_t(pitch)] -= fit * loudness;
+            }
+        }
+    }
+};
+
+Clip generateLayer(const Clip& melody, const std::vector<Clip>& companions, InstrumentRole role,
+                   Settings settings, const std::atomic<bool>* cancelled, const Clip* oldPart,
+                   const std::function<void(float)>& progress) {
+    const std::atomic<bool> neverCancelled{false};
+    const auto& stop = cancelled ? *cancelled : neverCancelled;
+    if (stop.load())
+        return {};
+    auto source = melody;
+    sanitise(source);
+    if (!source.count)
+        return {};
+    auto context = std::make_shared<CreativeContext>();
+    if (settings.creative)
+        *context = *settings.creative;
+    context->role = role;
+    context->ensemble = std::make_shared<EnsembleContext>(source, companions, role);
+    context->preserveHook = false;
+    settings.creative = context;
+    settings.numerator = source.numerator;
+    settings.denominator = source.denominator;
+    settings.groups = source.groups;
+    settings.groupCount = source.groupCount;
+    settings.groupUnit = source.groupUnit;
+    settings.division = source.grid >= 0.5 ? 8 : source.grid <= 0.125 ? 32 : 16;
+    settings.lengthOverride = source.length;
+    settings.mode = 0;
+    settings.regionOnly = false;
+    settings.lockRhythm = false;
+    settings.timeOffset = 0;
+    settings.riffObjective = nullptr;
+    settings.phraseType = role == InstrumentRole::Arpeggio ? 1 : 0;
+    // Register belongs to the new instrument: a high melody must still admit a bass register.
+    if (role == InstrumentRole::Bass) {
+        auto mean = 0.0;
+        for (int i = 0; i < source.count; ++i)
+            mean += source.notes[size_t(i)].pitch;
+        settings.high = std::clamp(int(mean / source.count) - 4, 38, 55);
+        settings.low = std::max(24, settings.high - 24);
+    }
+    const Clip* parent = nullptr;
+    if (oldPart && std::any_of(oldPart->notes.begin(), oldPart->notes.begin() + std::clamp(oldPart->count, 0, maxNotes),
+                                [](const Note& note) { return note.locked; })) {
+        if (oldPart->length != source.length || oldPart->numerator != source.numerator ||
+            oldPart->denominator != source.denominator)
+            return {};
+        parent = oldPart;
+        settings.regionOnly = true;
+        settings.regionStart = 0;
+        settings.regionEnd = source.length;
+    }
+    const auto parts = generate(settings, parent, stop, progress);
+    return parts.empty() || stop.load() ? Clip{} : parts.front();
+}
 
 const char* roleName(InstrumentRole role) {
     switch (role) {
@@ -648,6 +797,8 @@ CreativeScores evaluateCreative(const Clip& clip, const Settings& settings) {
     }
     result.gestures = gestureQuality(clip, meter) * 0.9;
     result.context = contextQuality(clip, context);
+    if (context.ensemble)
+        result.context += context.ensemble->score(clip, meter, context.role);
     result.preference = 1.25 * preferenceScore(context.preference, clip, settings);
     if (settings.mode == 1) {
         result.gestures = 0;

@@ -594,9 +594,11 @@ void Processor::performAiSearch(const SearchJob& job) {
                 pushHistoryLocked();
                 composition.enabled = true;
                 size_t next = 0;
-                for (auto& clip : bank)
-                    if (!clip.favourite && next < results.size())
-                        clip = results[next++];
+                for (size_t slot = 0; slot < bank.size(); ++slot)
+                    if (!bank[slot].favourite && next < results.size()) {
+                        bank[slot] = results[next++];
+                        layers[slot].reset();
+                    }
                 publishLocked();
                 assignStatusLocked("AI ideas developed and evaluated. Your pinned variations are preserved.");
             } else

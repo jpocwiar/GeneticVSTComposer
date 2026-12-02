@@ -3,9 +3,13 @@ YOUR FIRST PHRASE
 
 Choose Root, Scale, Length and Meter, then Generate melody bank. Select one of the 12 variations and press Play: it enables Internal sound and keeps the DAW tempo. Double-clicking a card or the piano roll also starts audition. Choose Soft keys, Sine or Warm organ beside the button; Stop ends preview.
 
-Capture A keeps a reference for comparison. The plus on a card pins that variation so it survives another bank generation. Evolve selected develops the current phrase; Evolution controls the preferred amount of change.
+Choose + Add part above the piano roll, then Bass, Riff or Motif. The genetic algorithm searches for a part for the current variation, scoring it against the existing tracks. You can listen while it searches. Simple chord roots adds an immediate root-note bass.
 
-Drag the piano roll onto an instrument track, or use Export. Clicking the roll does not create notes by default. Export writes the displayed phrase or draft, including Swing and Gate processing.
+Click a track name to see its notes. M mutes that track and S solos it. Click again to restore the previous mix. Choose New bass take, New riff take or New motif take in the generation panel to generate the selected part again, or turn on Edit notes to change its generated notes by hand. Undo restores the previous part.
+
+Drag the selected track’s piano roll to an instrument in the DAW to transfer that part. Export... writes the arrangement.
+
+The plus on a card pins that variation for the next generation. Phrase tools below the piano roll contains editing, harmony and live controls, including MIDI capture and A/B comparison. Options beside Generate melody bank opens the genetic search settings and statistics.
 
 Phrase type: Riff ½ bar, Riff 1 bar and Riff 2 bars repeat a cell of half a bar, one bar or two bars; Motif builds a returning theme and Melody develops the whole phrase. New riffs enter on the downbeat. Motifs and melodies may enter after a rest. New notes take their velocity from the meter: bar starts and the other beats sound louder than the notes between them.
 
@@ -165,11 +169,11 @@ During generation you can switch variations, pin a phrase you want to keep, or a
 ## 10. Genetic search
 GENETIC SEARCH, METER AND PROGRESSIONS
 
-Quick uses 64 individuals and 40 generations; Balanced 128 and 100; Deep 256 and 300. Search > Custom budget allows 16-512 individuals and 1-2000 generations. Crossover is the mating probability (90% by default).
+Quick uses 64 individuals and 40 generations; Balanced 128 and 100; Deep 256 and 300. Options beside Generate melody bank > Custom budget allows 16-512 individuals and 1-2000 generations. Crossover is the mating probability (90% by default).
 
 Every population is scored in parallel by fitness. From 64 individuals the search uses four islands, and each island keeps one elite unchanged. Tournament selection chooses parents. One-point crossover exchanges phrase sections, and mutation rises when an island stops improving. Locks, Keep rhythm and Melody on rhythm protect timing; crossover then exchanges pitches and velocities. Rhythm only also crosses rhythm sections when timing is unprotected. Pinned variations can join Evolve as extra parents. Humanize defaults to zero. Above zero it shifts melody starts and velocities in export and preview; the stored phrase, chord roll and chord export stay exact. The EN/PL button changes only this editor's language and is saved locally, not as a host parameter.
 
-Beats come from the meter: 6/8 and 12/8 count dotted quarters, and 7/8 groups 2+2+3. Preset progressions with pentatonic, whole-tone, blues and chromatic scales take their chords from the parent major or minor scale, so IV in C is F. The search leaves two processor cores free for the DAW. Slot 1 always holds the search's best phrase, and the bank skips phrases more than 85% similar to one already chosen, comparing notes by onset. Explain score on the Search tab shows how much each fitness term adds to or takes from the displayed phrase under the current settings.
+Beats come from the meter: 6/8 and 12/8 count dotted quarters, and 7/8 groups 2+2+3. Preset progressions with pentatonic, whole-tone, blues and chromatic scales take their chords from the parent major or minor scale, so IV in C is F. The search leaves two processor cores free for the DAW. Slot 1 always holds the search's best phrase, and the bank skips phrases more than 85% similar to one already chosen, comparing notes by onset. Explain score in the generation options shows how much each fitness term adds to or takes from the displayed phrase under the current settings.
 
 Generation, Evaluations, Crossovers and Best/Mean fitness report real work. The initial population is also evaluated: total evaluations = population x (generations + 1). Fitness is an internal measure of matching settings, not an objective musical rating. More generations do not guarantee a better idea. Cancel search keeps the old bank.
 

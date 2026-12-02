@@ -40,6 +40,24 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     composer::Bank bankSnapshot() const;
     composer::Clip selectedClip() const;
     composer::Clip displayedClip() const;
+    struct PhraseLayers {
+        std::array<composer::Clip, 3> clips{};
+        std::array<bool, 4> muted{};
+    };
+    PhraseLayers phraseLayers() const;
+    void generatePhraseLayer(int track);
+    bool isGeneratingLayer() const { return layerSearchActive.load(); }
+    void removePhraseLayer(int track);
+    void editPhraseLayer(int track, composer::Clip);
+    void setLayerMuted(int track, bool muted);
+    void soloPhraseLayer(int track);
+    int soloedPhraseLayer() const { return soloLayer.load(); }
+    juce::Result exportPhraseLayer(int track, const juce::File&) const;
+    juce::Result importPhraseLayer(int track, const juce::File&);
+    composer::Clip displayedBassClip() const;
+    void setPhraseBass(int mode);
+    void soloPhraseBass(bool enable) { soloBassSlot.store(enable ? selected.load() : -1); }
+    bool isBassSolo() const { return soloBassSlot.load() == selected.load(); }
     int selectedIndex() const { return selected.load(); }
     int audibleIndex() const { return audibleSlot.load(); }
     int queuedIndex() const {
@@ -260,7 +278,8 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     bool isComparing() const { return compareRequested.load(); }
     bool audibleComparison() const { return heardComparison.load(); }
     composer::Clip comparisonClip() const;
-    juce::Result exportMidi(const juce::File&) const;
+    juce::Result exportBassMidi(const juce::File&) const;
+    juce::Result exportMidi(const juce::File&, bool includeParts = true) const;
     juce::Result exportMelodyAndChords(const juce::File&) const;
     juce::Result exportMidiRange(const juce::File&, double start, double end) const;
     juce::Result importMidi(const juce::File&);
@@ -328,6 +347,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
         bool evolve = false;
         bool selectBest = false;
         int regionSlot = -1;
+        int layerTrack = 0, layerSlot = -1;
         bool aiIdeas = false;
         int familyTarget = -2; // -2 ordinary search, -1 whole family, otherwise a single key.
         int familySource = 0;
@@ -337,6 +357,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     void beginSearch(bool evolve, bool overHarmony, bool regionOnly, double start = 0, double end = 0);
     void performSearch(SearchJob);
     void submitSearch(SearchJob);
+    void performLayerSearch(const SearchJob&);
     void performRiffSearch(const SearchJob&);
     void performAiSearch(const SearchJob&);
     void performMicrotonalSearch(const SearchJob&);
@@ -381,15 +402,22 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     bool applyMicrotonalHostMeterLocked();
     juce::MidiMessage midiTempo(bool follow, double localBpm) const;
     bool selectBestOnFinish = false;
+    struct PhraseSnapshot {
+        composer::Clip melody;
+        std::shared_ptr<const PhraseLayers> layers;
+    };
+    PhraseSnapshot phraseSnapshot() const;
+    void appendPhraseMidi(juce::MidiMessageSequence&, const composer::Clip&, bool rendered, bool plain,
+                          const composer::Clip* fullPhrase, double start, const PhraseLayers*) const;
     void appendRiffBassMidi(juce::MidiMessageSequence&, const composer::Clip&, double start,
                             double end) const;
     void appendClipMidi(juce::MidiMessageSequence&, const composer::Clip&, bool alreadyRendered,
-                        bool plainMidi) const;
+                        bool plainMidi, int reservedChannels = 0) const;
     juce::Result writeMidiFile(const juce::File&, const juce::MidiMessageSequence&,
                                const juce::MidiMessageSequence*) const;
     juce::Result exportClip(const composer::Clip&, const juce::File&, bool alreadyRendered = false,
                             bool plainMidi = false, const composer::Clip* bassSource = nullptr,
-                            double rangeStart = 0) const;
+                            double rangeStart = 0, const PhraseLayers* = nullptr) const;
     composer::VoicingSettings voicingSettings() const;
     mutable std::mutex documentMutex;
     CompositionWorkspace composition;
@@ -456,6 +484,18 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     bool grooveLoaded = false, draftActive = false;
     int draftSlot = -1;
     juce::String draftLabel;
+    using LayerSet = std::shared_ptr<const PhraseLayers>;
+    using LayerBank = std::array<LayerSet, composer::slotCount>;
+    LayerBank layers{};
+    LayerSet comparisonLayers;
+    std::array<LayerSet, composer::slotCount + 1> pendingLayers{};
+    std::array<uint64_t, composer::slotCount + 1> pendingLayerVersions{}, audioLayerVersions{};
+    std::atomic<int> soloLayer{-1};
+    std::atomic<bool> layerSearchActive{false};
+    void alignLayerLengthsLocked();
+    void storeLayerLocked(int slot, int track, composer::Clip&);
+    std::shared_ptr<PhraseLayers> editableLayersLocked(int slot) const;
+    void appendLayerNotes(juce::MidiMessageSequence&, const composer::Clip&, int index, double start, double end) const;
     struct Document {
         composer::Bank bank;
         composer::Harmony harmony;
@@ -463,6 +503,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
         bool grooveLoaded = false;
         composer::Clip chords;
         CompositionWorkspace composition;
+        LayerBank layers{};
     };
     Document documentLocked() const;
     void restoreDocumentLocked(const Document&);
@@ -518,7 +559,9 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     std::unique_ptr<BassBank> bassScratch = std::make_unique<BassBank>(),
                               pendingBass = std::make_unique<BassBank>(),
                               audioBass = std::make_unique<BassBank>();
-    bool pendingFamilyAudio = false;
+    bool pendingBassAudio = false, audioBassSolo = false;
+    std::atomic<int> soloBassSlot{-1};
+    bool selectSlot(int slot) noexcept;
     BassPair activeBass;
     composer::Settings bassSettingsLocked() const;
     int bassRoot = -1, bassScale = -1, bassProgression = -1;
@@ -540,6 +583,23 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
         int sourceIndex = -1, channel = 1;
         double remaining = 0, phase = 0, gain = 0, target = 0, increment = 0;
     };
+    // Fixed storage owned exclusively by the audio callback. Published document pointers
+    // never cross onto the audio thread, including during a variation or A/B switch.
+    using LayerRenderBank = std::array<PhraseLayers, composer::slotCount + 1>;
+    std::unique_ptr<LayerRenderBank> renderedLayers = std::make_unique<LayerRenderBank>();
+    struct LayerPlayer {
+        std::array<Voice, 128> voices{};
+        std::array<int, 128> sounding{};
+        int count = 0, next = 0, bendRange = 0;
+        bool enabled = false;
+    };
+    std::array<LayerPlayer, 3> layerPlayers{};
+    int reservedLayerChannels = 0;
+    std::array<bool, 3> acceptLayerChanges() noexcept;
+    void stopLayer(int index, int sample, juce::MidiBuffer& midi) noexcept;
+    double renderLayer(int index, const composer::Clip& part, bool enabled, bool refresh,
+                       double loopStart, double loopEnd, double step, bool monitor,
+                       int sound, int sample, juce::MidiBuffer& midi) noexcept;
     struct MicroVoice {
         Voice sound;
         int key = 0;

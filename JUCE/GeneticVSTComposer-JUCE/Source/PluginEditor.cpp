@@ -8,6 +8,9 @@
 #include "MicrotonalComposerPanel.h"
 #include <cmath>
 using namespace palette;
+namespace {
+constexpr std::array<const char*, 4> trackNames{"Melody", "Bass", "Riff", "Motif"};
+}
 VariationButton::VariationButton(int i) : juce::Button("Variation " + juce::String(i + 1)), slot(i) {
     addAndMakeVisible(pin);
     pin.setTooltip("Pin this variation to preserve it when generating a new bank.");
@@ -305,7 +308,7 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     crossover.textFromValueFunction = [](double v) { return juce::String(int(std::round(v * 100))) + "%"; };
     crossover.valueFromTextFunction = [](const juce::String& value) { return value.getDoubleValue() / 100; };
     crossover.updateText();
-    quality.setTooltip("Quick: 64 x 40. Balanced: 128 x 100. Deep: 256 x 300. Search tab: custom budget and "
+    quality.setTooltip("Quick: 64 x 40. Balanced: 128 x 100. Deep: 256 x 300. Generation settings include the budget and "
                        "actual statistics.");
     searchPopulation.setTooltip("Individuals in each generation, 16-512. Applies when Custom budget is on.");
     searchGenerations.setTooltip(
@@ -313,7 +316,7 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     crossover.setTooltip("Chance of crossing two tournament-selected parents before mutation.");
     addAndMakeVisible(searchDetails);
     searchDetails.setComponentID("search-details");
-    searchDetails.onClick = [this] { showWorkflowPage(6); };
+    searchDetails.onClick = [this] { showSearch(!searchOpen); };
     addAndMakeVisible(explainScore);
     explainScore.setTooltip(
         "Show how each fitness term scores the displayed phrase under the current settings. "
@@ -416,6 +419,71 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     newRole.setComponentID("replace-riff-role");
     familyBass.setComponentID("riff-family-bass");
     attach(familyBass, "familyBass");
+    for (auto* control : std::initializer_list<juce::Component*>{&addLayer, &bassStyle, &regenerateLayer, &removeLayer, &workflowMenu})
+        addAndMakeVisible(control);
+    addLayer.setComponentID("add-phrase-layer");
+    regenerateLayer.setComponentID("regenerate-phrase-layer");
+    removeLayer.setComponentID("remove-phrase-layer");
+    bassStyle.setComponentID("phrase-bass-style");
+    addLayer.onChange = [this] {
+        const int id = addLayer.getSelectedId();
+        addLayer.setSelectedId(0, juce::dontSendNotification);
+        if (id == 4) {
+            processor.setPhraseBass(1);
+            selectTrack(1);
+        } else if (id >= 1 && id <= 3) {
+            requestLayer(id);
+        }
+    };
+    regenerateLayer.setColour(juce::TextButton::buttonColourId, accent);
+    regenerateLayer.setColour(juce::TextButton::textColourOffId, background);
+    regenerateLayer.onClick = [this] {
+        if (processor.isGeneratingLayer())
+            processor.cancelGeneration();
+        else
+            requestLayer(selectedTrack);
+    };
+    removeLayer.onClick = [this] {
+        if (selectedTrack == 1 && !generatedBass)
+            processor.setPhraseBass(0);
+        else if (selectedTrack > 0)
+            processor.removePhraseLayer(selectedTrack);
+        selectTrack(0);
+    };
+    bassStyle.onChange = [this] {
+        const int id = bassStyle.getSelectedId();
+        processor.setPhraseBass(id == 4 ? -1 : id - 1);
+        refreshDisplay();
+    };
+    for (int i = 0; i < 4; ++i) {
+        auto& track = trackButtons[i];
+        auto& mute = trackMutes[i];
+        auto& solo = trackSolos[i];
+        for (auto* item : {&track, &mute, &solo})
+            addAndMakeVisible(item);
+        track.setComponentID("phrase-track-" + juce::String(i));
+        mute.setComponentID("mute-phrase-layer-" + juce::String(i));
+        solo.setComponentID("solo-phrase-layer-" + juce::String(i));
+        track.onClick = [this, i] { selectTrack(i); };
+        mute.onClick = [this, i] {
+            processor.setLayerMuted(i, !trackMuted[i]);
+            refreshDisplay();
+        };
+        solo.onClick = [this, i] {
+            processor.soloPhraseLayer(processor.soloedPhraseLayer() == i ? -1 : i);
+            refreshDisplay();
+        };
+        mute.setButtonText("M");
+        solo.setButtonText("S");
+        track.setColour(juce::TextButton::buttonOnColourId, teal);
+        mute.setColour(juce::TextButton::buttonOnColourId, gold);
+        solo.setColour(juce::TextButton::buttonOnColourId, accent);
+    }
+    workflowMenu.setComponentID("phrase-tools");
+    workflowMenu.onChange = [this] {
+        const int id = workflowMenu.getSelectedId();
+        showWorkflowPage(id == 8 ? 7 : id - 2);
+    };
     buildFamily.onClick = [this] { processor.buildRiffFamily(); };
     newRole.onClick = [this] { processor.buildRiffFamily(true); };
     addAndMakeVisible(play);
@@ -474,9 +542,14 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     exportFile.onClick = [this] { chooseFile(1); };
     help.onClick = [this] { showGuide(); };
     help.setTooltip("Read the in-plugin guide: Polish / English, examples and shortcuts.");
-    roll.onEdit = [this](composer::Clip c) {
-        if (!processor.hasDraft())
-            processor.setClip(processor.selectedIndex(), c);
+    roll.onEdit = [this](composer::Clip clip) {
+        if (processor.hasDraft() || processor.isComparing() || processor.isAuditioningChords() ||
+            processor.selectedIndex() != shownSlot)
+            return;
+        if (selectedTrack > 0)
+            processor.editPhraseLayer(selectedTrack, std::move(clip));
+        else
+            processor.setClip(shownSlot, std::move(clip));
     };
     roll.onMidiDrag = [this] { startMidiDrag(); };
     roll.onAudition = [this] { processor.startAudition(); };
@@ -536,22 +609,6 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
         "Compare saved A with the selected phrase B. Export always writes the displayed phrase.");
     quantiseSwitch.setTooltip(
         "Switch variations or A/B at the end of the audible loop. Immediate while stopped.");
-    const char* tabs[]{"Edit region", "Chord text", "Groove", "Arrange", "Combine", "Tuning / MIDI", "Search"};
-    const char* tabTips[]{
-        "Change only the selected time range. Locked notes stay intact.",
-        "Enter chord names or import a harmony timeline. The Chords page also generates voiced progressions.",
-        "Transfer timing and velocity from a MIDI reference or a selected variation.",
-        "Develop the selected idea into a four-part arrangement before keeping it.",
-        "Combine rhythm, pitches and accents from different variations.",
-        "Configure the microtonal palette and MIDI output. Enable Microtones in the Composition panel.",
-        "Set the genetic search budget and inspect actual generations, evaluations, crossovers and fitness."};
-    for (int i = 0; i < 7; ++i) {
-        auto& tab = workflowTabs[i];
-        tab.setButtonText(tabs[i]);
-        tab.setTooltip(tabTips[i]);
-        addAndMakeVisible(tab);
-        tab.onClick = [this, i] { showWorkflowPage(i); };
-    }
     allTime.onClick = [this] { roll.selectAllTime(); };
     allTime.setTooltip("Clear the time selection and return to the whole phrase. You can also double-click the bar ruler.");
     exportRange.onClick = [this] { chooseFile(6); };
@@ -741,8 +798,6 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
                                                              .getARGB()));
         knobs[i].getProperties().set("displayValue", knobs[i].valueToProportionOfLength(knobs[i].getValue()));
     }
-    for (auto& tab : workflowTabs)
-        tab.getProperties().set("segment", true);
     evolve.setColour(juce::TextButton::textColourOffId, violet);
     addAndMakeVisible(interfaceLanguageButton);
     interfaceLanguageButton.onClick = [this] {
@@ -785,6 +840,21 @@ void Editor::applyInterfaceLanguage() {
     const auto text = [this](juce::Button& button, const char* english) {
         button.setButtonText(tr(english));
     };
+    const auto translateChoices = [this](juce::ComboBox& menu, const juce::StringArray& names) {
+        const auto selectedId = menu.getSelectedId();
+        for (int i = 0; i < names.size(); ++i)
+            menu.changeItemText(i + 1, tr(names[i]));
+        menu.setSelectedId(selectedId, juce::dontSendNotification);
+    };
+    translateChoices(scale, GeneticVSTComposerJUCEAudioProcessor::extendedScaleNames());
+    translateChoices(bars, {"1 bar", "2 bars", "3 bars", "4 bars", "6 bars", "8 bars", "12 bars", "16 bars"});
+    translateChoices(phraseType, {juce::String::fromUTF8("Riff ½ bar"), "Riff 1 bar", "Riff 2 bars", "Motif", "Melody"});
+    translateChoices(mode, processor.parameters.getParameter("mode")->getAllValueStrings());
+    translateChoices(quality, processor.parameters.getParameter("quality")->getAllValueStrings());
+    harmony.changeItemText(1, tr("Scale only"));
+    harmony.changeItemText(1000, tr("Custom chords..."));
+    harmony.changeItemText(1001, tr("Chord composer..."));
+    text(customSearch, "Custom budget");
     text(generate, "Generate melody bank");
     text(evolve, "Evolve selected");
     text(buildFamily, "Build family");
@@ -863,13 +933,33 @@ void Editor::applyInterfaceLanguage() {
     text(clearA, "Clear A");
     microInfo.setText(tr("Internal preview needs no MIDI setup. For an external instrument, match Pitch bend or MPE and the bend range."),
                       juce::dontSendNotification);
-    const char* tabs[]{"Edit region", "Chord text", "Groove", "Arrange", "Combine", "Tuning / MIDI", "Search"};
-    for (int i = 0; i < 7; ++i)
-        workflowTabs[i].setButtonText(tr(tabs[i]));
+    workflowMenu.clear(juce::dontSendNotification);
+    const char* tools[]{"Phrase tools...", "Edit region", "Chord text", "Groove", "Arrange", "Combine", "Tuning / MIDI", "Live / MIDI"};
+    for (int i = 0; i < 8; ++i) workflowMenu.addItem(tr(tools[i]), i + 1);
+    workflowMenu.setSelectedId(workflowPage == 7 ? 8 : workflowPage + 2, juce::dontSendNotification);
+    addLayer.clear(juce::dontSendNotification);
+    for (int i = 1; i < 4; ++i)
+        addLayer.addItem(tr(trackNames[i]), i);
+    addLayer.addSeparator();
+    addLayer.addItem(tr("Simple chord roots"), 4);
+    addLayer.setTooltip(tr("Generate a part to fit the other tracks in this variation."));
+    updateBassMenu();
+    for (int i = 0; i < 4; ++i) {
+        const auto name = tr(trackNames[i]);
+        trackButtons[i].setButtonText(name);
+        trackMutes[i].setTitle(tr("Mute") + " / " + name);
+        trackMutes[i].setTooltip(trackMutes[i].getTitle());
+        trackSolos[i].setTitle(tr("Solo") + " / " + name);
+        trackSolos[i].setTooltip(trackSolos[i].getTitle());
+    }
+    text(removeLayer, "Remove part");
+    regenerateLayer.setTooltip(tr("Generate another take of this part against the other tracks."));
     interfaceLanguageButton.setButtonText(processor.interfaceLanguageIndex() == 1 ? "PL" : "EN");
     interfaceSizeButton.setTooltip(tr("Interface size. Choose a zoom level or fit the editor to this screen."));
     preset.setButtonText(processor.bankPresetName().isNotEmpty() ? processor.bankPresetName() : tr("Bank presets..."));
-    searchDetails.setButtonText(tr("Search settings..."));
+    searchDetails.setButtonText(tr("Options"));
+    grouping.setTextWhenNothingSelected(tr("Patterns..."));
+    exportFile.setTooltip(tr("Export the arrangement. Drag the piano roll for the selected part."));
     explainScore.setButtonText(tr(explainingScore ? "Show statistics" : "Explain score"));
     shownLanguage = processor.interfaceLanguageIndex();
     shownRevision = ~uint64_t{0};
@@ -909,6 +999,7 @@ void Editor::showInterfaceSizeMenu() {
 }
 GeneticVSTComposerJUCEAudioProcessorEditor::~GeneticVSTComposerJUCEAudioProcessorEditor() {
     stopTimer();
+    processor.soloPhraseBass(false);
     chordPanel.reset();
     microPanel.reset();
     compositionPanel.reset();
@@ -980,15 +1071,30 @@ void Editor::paint(juce::Graphics& g) {
     label(g, "COMPOSITION", {36, 105, 95, 18}, true);
     label(g, "Root", {36, 131, 62, 16});
     label(g, "Scale", {108, 131, 168, 16});
-    label(g, "Length", {36, 188, 74, 16});
-    label(g, "Grid", {118, 188, 66, 16});
-    label(g, "Meter", {192, 188, 74, 16});
-    label(g, "Grouping", {36, 236, 170, 16});
-    label(g, "Phrase type", {36, 286, 100, 16});
-    label(g, "Source mode", {146, 286, 120, 16});
+    if (selectedTrack == 0) {
+        label(g, "Length", {36, 188, 74, 16});
+        label(g, "Grid", {118, 188, 66, 16});
+        label(g, "Meter", {192, 188, 74, 16});
+        label(g, "Grouping", {36, 236, 170, 16});
+        label(g, "Phrase type", {36, 286, 100, 16});
+        if (mode.isVisible())
+            label(g, "Source mode", {146, 286, 120, 16});
+    } else {
+        label(g, "Melody loop", {36, 192, 230, 20}, true);
+        const auto value = [&](const char* title, const juce::String& content, int x, int y, int width) {
+            label(g, title, {x, y, width, 16});
+            g.setFont(font(16, true));
+            g.setColour(text);
+            g.drawFittedText(content, x, y + 17, width, 22, juce::Justification::centredLeft, 1);
+        };
+        value("Meter", inheritedMeter, 36, 222, 84);
+        value("Grouping", inheritedGrouping, 136, 222, 132);
+        value("Length in bars", inheritedBars, 36, 276, 96);
+        value("Grid", inheritedGrid, 136, 276, 132);
+    }
     label(g, shownHarmony.isNotEmpty() ? "Using sequence from Chords" : "Harmony preset / or open Chords",
           {36, 340, 230, 16});
-    label(g, "CHARACTER", {36, 408, 230, 16}, true);
+    label(g, searchOpen ? "Generation settings" : "CHARACTER", {36, 408, 230, 16}, true);
     const juce::String names[]{"Density", "Rests", "Syncopation", "Pitch movement", "Tension", "Change amount",
                                "Pitch variety", "Rhythmic variety", "Brightness bias", "Energy macro", "Surprise macro"};
     for (int i = 0; i < int(knobs.size()); ++i) {
@@ -1000,16 +1106,23 @@ void Editor::paint(juce::Graphics& g) {
         g.drawFittedText(tr(names[i]), 36 + (position % 3) * 79, 486 + (position / 3) * 76, 72, 16,
                          juce::Justification::centred, 1);
     }
-    label(g, "Low note", {36, 658, 104, 16});
-    label(g, "High note", {158, 658, 108, 16});
-    label(g, "Search", {36, 717, 56, 18});
+    if (searchOpen) {
+        label(g, "Quality", {36, 444, 84, 22});
+        label(g, "Population", {36, 516, 100, 24});
+        label(g, "Generations", {36, 552, 100, 24});
+        label(g, "Crossover", {36, 588, 100, 24});
+    } else if (selectedTrack != 1) {
+        label(g, "Low note", {36, 658, 104, 16});
+        label(g, "High note", {158, 658, 108, 16});
+    }
     const int mainX = 304, mainW = w - mainX - 20;
-    g.setColour(line);
-    g.drawRoundedRectangle(float(mainX) - 0.5f, 173.5f, float(mainW) + 1, 271, 5, 1);
-    label(g, "Swing", {mainX + 236, 498, 42, 24});
-    label(g, "Gate", {mainX + 390, 498, 32, 24});
-    label(g, "Humanize", {mainX + 530, 498, 64, 24});
-    panelSurface({float(mainX), 570, float(mainW), 102});
+    if (workflowPage >= 0)
+        panelSurface({float(mainX), 570, float(mainW), 102});
+    if (workflowPage == 7) {
+        label(g, "Swing", {mainX + 10, 636, 40, 26});
+        label(g, "Gate", {mainX + 172, 636, 40, 26});
+        label(g, "Humanize", {mainX + 320, 636, 62, 26});
+    }
     if (workflowPage == 2) {
         label(g, "Timing", {mainX + 12, 638, 46, 26});
         label(g, "Velocity", {mainX + 244, 638, 54, 26});
@@ -1036,12 +1149,7 @@ void Editor::paint(juce::Graphics& g) {
         label(g, "Palette", {mainX + 12, 602, 72, 28});
         label(g, "Bend", {mainX + 622, 602, 40, 28});
     }
-    if (workflowPage == 6) {
-        label(g, "Population", {mainX + 156, 602, 78, 28});
-        label(g, "Generations", {mainX + 378, 602, 84, 28});
-        label(g, "Crossover", {mainX + 610, 602, 76, 28});
-    }
-    label(g, "VARIATIONS", {mainX, 682, 150, 20}, true);
+    label(g, "VARIATIONS", {mainX, workflowPage < 0 ? 551 : 682, 146, 20}, true);
     g.setColour(muted);
     g.setFont(font(11));
 
@@ -1080,7 +1188,7 @@ void Editor::resized() {
     grouping.setBounds(36, 254, 88, 26);
     groupingEntry.setBounds(130, 254, 64, 26);
     hostMeter.setBounds(200, 254, 76, 26);
-    phraseType.setBounds(36, 304, 100, 30);
+    phraseType.setBounds(36, 304, mode.isVisible() ? 100 : 230, 30);
     mode.setBounds(146, 304, 120, 30);
     harmony.setBounds(36, 358, 230, 30);
     for (int i = 0; i < int(knobs.size()); ++i) {
@@ -1091,47 +1199,72 @@ void Editor::resized() {
     characterHint.setBounds(32, 620, 238, 36);
     low.setBounds(32, 679, 116, 24);
     high.setBounds(154, 679, 116, 24);
-    quality.setBounds(94, 711, 172, 28);
-    buildFamily.setBounds(x + 136, 677, 142, 28);
-    newRole.setBounds(x + 286, 677, 158, 28);
-    familyBass.setBounds(w - 176, 677, 152, 28);
-    generate.setBounds(36, 748, 230, 28);
-    evolve.setBounds(36, 782, 230, 28);
-    searchDetails.setBounds(36, 812, 230, 24);
-    lockRhythm.setBounds(x + 106, 498, 118, 26);
-    editNotes.setBounds(x + 418, 456, 100, 30);
+    quality.setBounds(124, 440, 142, 30);
+    const int bankY = workflowPage < 0 ? 546 : 677;
+    buildFamily.setBounds(x + 136, bankY, 142, 28);
+    newRole.setBounds(x + 286, bankY, 158, 28);
+    familyBass.setBounds(w - 176, bankY, 152, 28);
+    generate.setBounds(36, 748, 154, 32);
+    regenerateLayer.setBounds(generate.getBounds());
+    evolve.setBounds(36, 788, 230, 28);
+    searchDetails.setBounds(196, 748, 70, 32);
     phraseTitle.setBounds(x, 96, 320, 32);
     phraseInfo.setBounds(x + 330, 100, mw - 330, 26);
     applyDraft.setBounds(w - 240, 98, 132, 28);
     discardDraft.setBounds(w - 100, 98, 80, 28);
-    int toolsX = x;
+    int toolsX = x + 12;
     for (auto* button : std::initializer_list<juce::Component*>{&captureA, &compare, &clearA, &quantiseSwitch,
-                                                              &evolveEachLoop, &capturePhrase, &finishCapture}) {
-        if (!button->isVisible())
-            continue;
-        const int width = button == &captureA ? 94 : button == &compare ? 76 : button == &clearA ? 72 :
-                          button == &quantiseSwitch || button == &finishCapture ? 118 :
-                          button == &evolveEachLoop ? 108 : 128;
-        button->setBounds(toolsX, 134, width, 30);
-        toolsX += width + 8;
+                                                               &evolveEachLoop, &capturePhrase, &finishCapture}) {
+        if (!button->isVisible()) continue;
+        const int width = button == &captureA ? 76 : button == &compare || button == &clearA ? 68 :
+                          button == &evolveEachLoop ? 84 : 106;
+        button->setBounds(toolsX, 600, width, 28);
+        toolsX += width + 5;
     }
-    playbackInfo.setBounds(toolsX, 135, std::max(0, x + mw - toolsX), 28);
-    roll.setBounds(x, 174, mw, 270);
-    play.setBounds(x, 456, 72, 30);
-    withChords.setBounds(x + 76, 456, 108, 30);
-    chordMidi.setBounds(x + 188, 456, 108, 30);
-    snap.setBounds(x + 300, 456, 112, 30);
-    import.setBounds(x, 498, 96, 26);
-    exportBoth.setBounds(w - 240, 456, 132, 30);
-    exportFile.setBounds(w - 100, 456, 80, 30);
-    swing.setBounds(x + 278, 498, 108, 24);
-    gate.setBounds(x + 424, 498, 100, 24);
-    humanize.setBounds(x + 596, 498, 110, 24);
-    tempoInfo.setBounds(x + 716, 498, mw - 716, 24);
-    allTime.setBounds(x + 716, 496, mw - 716, 28);
-    const int tabWidth = (mw - 6 * 6) / 7;
-    for (int i = 0; i < 7; ++i)
-        workflowTabs[i].setBounds(x + i * (tabWidth + 6), 538, tabWidth, 28);
+    playbackInfo.setBounds(x + 190, 498, mw - 372, 26);
+    int tabX = x;
+    const bool showMix = tracksPresent[1] || tracksPresent[2] || tracksPresent[3] ||
+                         trackMuted[0] || processor.soloedPhraseLayer() == 0;
+    for (int i = 0; i < 4; ++i) {
+        if (!tracksPresent[i])
+            continue;
+        trackButtons[i].setBounds(tabX, 137, 72, 30);
+        tabX += 74;
+        if (showMix) {
+            trackMutes[i].setBounds(tabX, 137, 32, 30);
+            trackSolos[i].setBounds(tabX + 34, 137, 32, 30);
+            tabX += 68;
+        }
+        tabX += 10;
+    }
+    addLayer.setBounds(tabX, 137, 157, 30);
+    roll.setBounds(x, 175, mw, 269);
+    play.setBounds(x, 456, 70, 32);
+    int actionX = x + 80;
+    if (bassStyle.isVisible()) {
+        bassStyle.setBounds(actionX, 456, 138, 32);
+        actionX += 144;
+    }
+    if (selectedTrack > 0) {
+        removeLayer.setBounds(actionX, 456, 103, 32);
+        actionX += 109;
+    }
+    withChords.setBounds(actionX, 456, 100, 32);
+    if (withChords.isVisible())
+        actionX += 104;
+    editNotes.setBounds(actionX, 456, 102, 32);
+    import.setBounds(w - 234, 456, 108, 32);
+    exportFile.setBounds(w - 120, 456, 100, 32);
+    workflowMenu.setBounds(x, 497, 178, 28);
+    tempoInfo.setBounds(w - 185, 498, 165, 26);
+    allTime.setBounds(w - 160, 496, 140, 28);
+    chordMidi.setBounds(x + 490, 636, 100, 26);
+    snap.setBounds(x + 590, 636, 114, 26);
+    swing.setBounds(x + 50, 636, 112, 26);
+    gate.setBounds(x + 211, 636, 100, 26);
+    humanize.setBounds(x + 383, 636, 100, 26);
+    lockRhythm.setBounds(x + 10, 540, 130, 26);
+    exportBoth.setBounds(w - 179, 540, 159, 26);
     workflowInfo.setBounds(x + 12, 573, mw - 24, 24);
     regionInfo.setBounds(x + 12, 602, 168, 28);
     phraseAdjustment.setBounds(x + 188, 602, 196, 28);
@@ -1165,15 +1298,16 @@ void Editor::resized() {
     bendRange.setBounds(x + 666, 603, mw - 678, 26);
     microInfo.setBounds(x + 12, 636, mw - 238, 31);
     openFullTuning.setBounds(x + mw - 214, 638, 202, 26);
-    customSearch.setBounds(x + 12, 602, 136, 28);
-    searchPopulation.setBounds(x + 234, 603, 136, 26);
-    searchGenerations.setBounds(x + 462, 603, 140, 26);
-    crossover.setBounds(x + 686, 603, mw - 698, 26);
-    searchInfo.setBounds(x + 12, 635, mw - 168, 34);
-    explainScore.setBounds(w - 168, 638, 136, 28);
-    const int gap = 8, cardW = (mw - 5 * gap) / 6, cardH = (h - 64 - 712 - 20) / 2;
+    customSearch.setBounds(36, 480, 230, 28);
+    searchPopulation.setBounds(142, 514, 124, 28);
+    searchGenerations.setBounds(142, 550, 124, 28);
+    crossover.setBounds(142, 586, 124, 28);
+    searchInfo.setBounds(36, 620, 230, 70);
+    explainScore.setBounds(36, 697, 230, 27);
+    const int gap = 8, cardW = (mw - 5 * gap) / 6, cardTop = bankY + 35;
+    const int cardH = (h - 64 - cardTop - 20) / 2;
     for (int i = 0; i < 12; ++i)
-        variants[i]->setBounds(x + (i % 6) * (cardW + gap), 712 + (i / 6) * (cardH + 8), cardW, cardH);
+        variants[i]->setBounds(x + (i % 6) * (cardW + gap), cardTop + (i / 6) * (cardH + 8), cardW, cardH);
     auditionSound.setBounds(256, h - 54, 108, 30);
     monitor.setBounds(368, h - 54, 112, 30);
     follow.setBounds(484, h - 54, 104, 30);
@@ -1181,7 +1315,7 @@ void Editor::resized() {
     tempo.setBounds(768, h - 53, 70, 26);
     hostTempoReadout.setBounds(tempo.getBounds());
     volume.setBounds(880, h - 53, 78, 26);
-    panic.setBounds(w - 250, h - 54, 80, 30);
+    panic.setBounds(w - 208, h - 54, 86, 30);
     motion.setBounds(w - 116, h - 54, 96, 30);
     status.setBounds(20, h - 22, w - 40, 19);
     if (chordPanel)
@@ -1217,9 +1351,24 @@ void Editor::report(const juce::Result& result) {
 void Editor::showWorkflowPage(int page) {
     if (chordPage || microPage || compositionPage)
         showMelodyComposer();
-    workflowPage = juce::jlimit(0, 6, page);
+    if (page == 6) { showSearch(true); return; }
+    if (page >= 0) {
+        selectedTrack = 0;
+        pendingTrack = 0;
+    }
+    workflowPage = juce::jlimit(-1, 7, page);
+    workflowMenu.setSelectedId(workflowPage == 7 ? 8 : workflowPage + 2, juce::dontSendNotification);
     refresh();
     updateWorkflow();
+    resized();
+    repaint();
+}
+void Editor::showSearch(bool open) {
+    searchOpen = open;
+    shownSearchPage = -1;
+    updateWorkflow();
+    refresh();
+    resized();
     repaint();
 }
 void Editor::showGuide() {
@@ -1242,6 +1391,7 @@ void Editor::showGuide() {
     resized();
 }
 void Editor::showChordComposer() {
+    processor.soloPhraseBass(false);
     compositionPage = false;
     microPage = false;
     processor.setMicrotonalMode(false);
@@ -1265,11 +1415,13 @@ void Editor::showMelodyComposer() {
     microPage = false;
     processor.setMicrotonalMode(false);
     chordPage = false;
+    shownSlot = -1;
     updateMainPage();
     resized();
     repaint();
 }
 void Editor::showMicrotonalComposer() {
+    processor.soloPhraseBass(false);
     compositionPage = false;
     chordPage = false;
     microPage = true;
@@ -1284,6 +1436,7 @@ void Editor::showMicrotonalComposer() {
     repaint();
 }
 void Editor::showCompositionWorkspace() {
+    processor.soloPhraseBass(false);
     chordPage = false;
     microPage = false;
     compositionPage = true;
@@ -1338,10 +1491,17 @@ void Editor::updateMainPage() {
     }
 }
 void Editor::updateWorkflow() {
-    for (int i = 0; i < 7; ++i) {
-        workflowTabs[i].setColour(juce::TextButton::buttonColourId, i == workflowPage ? teal : surface);
-        workflowTabs[i].setColour(juce::TextButton::textColourOffId, i == workflowPage ? background : muted);
-    }
+    const bool melody = !chordPage && !microPage && !compositionPage;
+    const bool performance = melody && workflowPage == 7;
+    for (auto* c : std::initializer_list<juce::Component*>{&captureA, &quantiseSwitch, &evolveEachLoop,
+             &capturePhrase, &swing, &gate, &humanize, &chordMidi, &snap})
+        c->setVisible(performance);
+    workflowInfo.setVisible(melody && workflowPage >= 0);
+    lockRhythm.setVisible(melody && workflowPage == 0);
+    exportBoth.setVisible(melody && workflowPage == 1);
+    searchDetails.setToggleState(searchOpen, juce::dontSendNotification);
+    for (auto* c : std::initializer_list<juce::Component*>{&characterHint, &characterControls, &low, &high})
+        c->setVisible(melody && !searchOpen);
     for (auto* component : std::initializer_list<juce::Component*>{&regionInfo, &simplify, &movement, &answer, &resolve,
                                                                   &phraseAdjustment, &previewAdjustment})
         component->setVisible((!chordPage && !microPage && !compositionPage) && workflowPage == 0);
@@ -1361,8 +1521,8 @@ void Editor::updateWorkflow() {
                                                                    &bendRange, &microInfo, &openFullTuning})
         component->setVisible((!chordPage && !microPage && !compositionPage) && workflowPage == 5);
     for (auto* component : std::initializer_list<juce::Component*>{
-             &customSearch, &searchPopulation, &searchGenerations, &crossover, &searchInfo, &explainScore})
-        component->setVisible((!chordPage && !microPage && !compositionPage) && workflowPage == 6);
+             &quality, &customSearch, &searchPopulation, &searchGenerations, &crossover, &searchInfo, &explainScore})
+        component->setVisible((!chordPage && !microPage && !compositionPage) && searchOpen);
     const char* descriptions[]{
         "Drag the bar ruler to loop and edit a section. Double-click the ruler to return to the whole phrase.",
         "Enter chord:beats, e.g. Cm:4 Fm:2 G7:2, or open Chord composer to generate and export voiced "
@@ -1371,17 +1531,20 @@ void Editor::updateWorkflow() {
         "Turn the selected motif into four sections. Audition the preview before keeping it.",
         "Choose the sources below. Notes are matched by relative phrase position.",
         "",
-        "Real genetic search: islands, one elite per island, crossover and adaptive mutation. No artificial "
-        "delay."};
-    workflowInfo.setText(workflowPage == 5 ? microDescription() : tr(descriptions[workflowPage]),
-                         juce::dontSendNotification);
+        "",
+        "Compare takes, capture MIDI or change how phrases respond while playing."};
+    if (workflowPage >= 0)
+        workflowInfo.setText(workflowPage == 5 ? microDescription() : tr(descriptions[workflowPage]),
+                             juce::dontSendNotification);
     updateSelectionControls();
 }
 void Editor::updateCharacterControls() {
     const bool visible = !chordPage && !microPage && !compositionPage;
     for (int i = 0; i < int(knobs.size()); ++i)
-        knobs[size_t(i)].setVisible(visible && (i == 5 || (advancedCharacter ? i >= 6 : i < 5)));
-    const int modeIndex = int(processor.parameters.getRawParameterValue("mode")->load());
+        knobs[size_t(i)].setVisible(visible && !searchOpen && (i == 5 || (advancedCharacter ? i >= 6 : i < 5)));
+    if (selectedTrack > 0)
+        knobs[5].setVisible(false);
+    const int modeIndex = selectedTrack > 0 ? 0 : int(processor.parameters.getRawParameterValue("mode")->load());
     for (int i : {3, 4, 6, 8})
         knobs[size_t(i)].setEnabled(modeIndex != 1);
     for (int i : {0, 1, 2, 7})
@@ -1420,6 +1583,13 @@ void Editor::refresh() {
     const auto presetText = presetName.isNotEmpty() ? presetName : tr("Bank presets...");
     if (preset.getButtonText() != presetText)
         preset.setButtonText(presetText);
+    const bool showSourceMode = selectedTrack == 0 && !chordPage && !microPage && !compositionPage &&
+                                (searchOpen || processor.parameters.getRawParameterValue("mode")->load() != 0);
+    if (mode.isVisible() != showSourceMode) {
+        mode.setVisible(showSourceMode);
+        resized();
+        repaint();
+    }
     const auto meterNow = processor.timeSignature();
     if (!meter.hasKeyboardFocus(true) && (meterNow.numerator != shownMeterNumerator ||
                                            meterNow.denominator != shownMeterDenominator)) {
@@ -1451,31 +1621,25 @@ void Editor::refresh() {
     const auto searchSerial = processor.searchSerial();
     if (searchSerial != shownSearchSerial || busy != shownSearchBusy ||
         budget.population != shownBudgetPopulation || budget.generations != shownBudgetGenerations ||
-        workflowPage != shownSearchPage) {
+        int(searchOpen) != shownSearchPage) {
         if (searchSerial != shownSearchSerial || busy != shownSearchBusy ||
             budget.population != shownBudgetPopulation || budget.generations != shownBudgetGenerations) {
-            const auto completedSearch = processor.searchSummary();
             shownSearchDescription = processor.searchDescription();
-            searchDetails.setButtonText(completedSearch.isNotEmpty()
-                                            ? tr(completedSearch)
-                                            : juce::String(budget.population) + tr(" individuals / ") +
-                                                  juce::String(budget.generations) + tr(" generations..."));
-            searchDetails.setTooltip(tr(shownSearchDescription) + "\n" +
-                                     tr("Click for budget and full search statistics."));
+            searchDetails.setTooltip(tr("Generation settings"));
             shownSearchSerial = searchSerial;
             shownSearchBusy = busy;
             shownBudgetPopulation = budget.population;
             shownBudgetGenerations = budget.generations;
         }
-        if (workflowPage == 6 && !explainingScore) {
+        if (searchOpen && !explainingScore) {
             searchInfo.setText(tr(shownSearchDescription), juce::dontSendNotification);
             searchInfo.setTooltip({});
         }
         explainScore.setButtonText(tr(explainingScore ? "Show statistics" : "Explain score"));
-        shownSearchPage = workflowPage;
+        shownSearchPage = int(searchOpen);
     }
     // The explanation follows the displayed phrase and every control, so it is recomputed while shown.
-    if (workflowPage == 6 && explainingScore && !chordPage) {
+    if (searchOpen && explainingScore && !chordPage) {
         auto terms = processor.fitnessBreakdown();
         double score = 0;
         for (const auto& term : terms)
@@ -1514,6 +1678,12 @@ void Editor::refresh() {
     if (!phraseType.isPopupActive() && phraseType.getSelectedId() != processor.phraseMenuId())
         phraseType.setSelectedId(processor.phraseMenuId(), juce::dontSendNotification);
     const auto slot = processor.selectedIndex();
+    const int familyMode = int(processor.parameters.getRawParameterValue("familyBass")->load());
+    const bool layerFinished = pendingTrack > 0 && !processor.isGeneratingLayer();
+    if (slot != pendingSlot)
+        pendingTrack = 0;
+    if (processor.hasDraft() || processor.isComparing())
+        selectedTrack = 0;
     const bool draft = processor.hasDraft();
     const int tuningNow = processor.tuningIndex(), output = processor.microtonalOutput();
     const int bend = int(processor.parameters.getRawParameterValue("bendRange")->load());
@@ -1536,22 +1706,63 @@ void Editor::refresh() {
     const bool regionChanged = region.slot == slot &&
                                (region.enabled != roll.hasTimeSelection() || region.start != roll.regionStart() ||
                                 region.end != roll.regionEnd());
-    if (version != shownRevision || slot != shownSlot || tuningChanged || regionChanged) {
+    if (version != shownRevision || slot != shownSlot || tuningChanged || regionChanged ||
+        selectedTrack != shownTrack || familyMode != shownFamilyMode || layerFinished) {
         auto bank = processor.bankSnapshot();
         shownRiffKey = bank[slot].riffKey;
         newRole.setButtonText(tr(shownRiffKey == 7 ? "New answer" : "New version"));
-        newRole.setVisible(!chordPage && !microPage && !compositionPage && shownRiffKey > 0);
-        familyBass.setVisible(!chordPage && !microPage && !compositionPage && shownRiffKey >= 0);
+        newRole.setVisible(!chordPage && !microPage && !compositionPage && shownRiffKey > 0 && selectedTrack == 0);
+        familyBass.setVisible(workflowPage == 7 && !chordPage && !microPage && !compositionPage && shownRiffKey >= 0);
         for (int i = 0; i < 12; ++i)
             variants[i]->setClip(bank[i], i == slot, microtonal);
-        const auto c = processor.displayedClip();
-        roll.setClip(c, slot != shownSlot);
+        const auto melody = processor.displayedClip();
+        const auto layers = processor.phraseLayers();
+        melodyHasNotes = melody.count > 0;
+        bassFamily = melody.riffKey >= 0;
+        legacyBassMode = melody.bassMode(familyMode);
+        generatedBass = layers.clips[0].count > 0;
+        trackMuted = layers.muted;
+        for (int i = 1; i < 4; ++i)
+            tracksPresent[i] = layers.clips[i - 1].count > 0 || (i == 1 && legacyBassMode > 0);
+        if (layerFinished && pendingTrack > 0) {
+            if (layers.clips[pendingTrack - 1].count && !draft && !processor.isComparing())
+                selectedTrack = pendingTrack;
+            pendingTrack = 0;
+        }
+        if (!tracksPresent[selectedTrack])
+            selectedTrack = 0;
+        if (selectedTrack > 0 && workflowPage >= 0) {
+            workflowPage = -1;
+            workflowMenu.setSelectedId(1, juce::dontSendNotification);
+            updateWorkflow();
+        }
+        const bool legacyBass = selectedTrack == 1 && !generatedBass;
+        const auto c = selectedTrack == 0 ? melody : legacyBass ? processor.displayedBassClip() : layers.clips[selectedTrack - 1];
+        roll.setClip(c, selectedTrack != shownTrack || slot != shownSlot);
+        shownTrack = selectedTrack;
+        shownFamilyMode = familyMode;
+        if (selectedTrack > 0) {
+            inheritedMeter = juce::String(melody.numerator) + "/" + juce::String(melody.denominator);
+            auto groups = melody.groups;
+            int count = melody.groupCount, unit = melody.groupUnit;
+            if (count == 0)
+                composer::defaultGrouping(melody.numerator, melody.denominator, groups, count, unit);
+            inheritedGrouping = juce::String(composer::groupingText(groups, count));
+            if (unit != melody.denominator)
+                inheritedGrouping += " @" + juce::String(unit);
+            const auto barCount = melody.length / (melody.numerator * 4.0 / melody.denominator);
+            inheritedBars = juce::String(barCount, std::abs(std::round(barCount) - barCount) < 0.0001 ? 0 : 2);
+            inheritedGrid = "1/" + juce::String(juce::roundToInt(4.0 / melody.grid));
+        }
         if (region.slot == slot && region.enabled) {
             roll.setRegion(region.start, region.end);
         } else {
             roll.selectAllTime();
         }
-        roll.setReference(processor.comparisonClip(), processor.hasComparison());
+        if (selectedTrack > 0)
+            roll.setReference(melody, true);
+        else
+            roll.setReference(processor.comparisonClip(), processor.hasComparison());
         roll.setHarmony(processor.harmonySnapshot());
         const auto draftDescription = processor.draftDescription();
         const auto slotName = shownRiffKey >= 0
@@ -1563,7 +1774,7 @@ void Editor::refresh() {
                                          : draftDescription.startsWith("Combined phrase:")
                                              ? tr("PREVIEW / Combined phrase")
                                              : tr("PREVIEW / ") + tr(draftDescription.upToFirstOccurrenceOf(" / ", false, false)))
-                                  : slotName,
+                                  : selectedTrack > 0 ? slotName + "  /  " + tr(trackNames[selectedTrack]) : slotName,
                             juce::dontSendNotification);
         phraseTitle.setTooltip(draft ? tr(processor.draftDescription()) : juce::String());
         phraseTitle.setColour(juce::Label::textColourId, draft ? gold : text);
@@ -1589,9 +1800,15 @@ void Editor::refresh() {
                         "the generator's original pitches.");
         shownRevision = version;
         shownSlot = slot;
+        resized();
         repaint();
     }
     const bool hasChords = processor.chordClipSnapshot().count > 0;
+    const bool showChordLayer = hasChords && !chordPage && !microPage && !compositionPage;
+    if (withChords.isVisible() != showChordLayer) {
+        withChords.setVisible(showChordLayer);
+        resized();
+    }
     withChords.setEnabled(hasChords);
     chordMidi.setEnabled(hasChords && output != 2);
     if (output == 2 && processor.parameters.getRawParameterValue("chordMidiOut")->load() > 0.5f) {
@@ -1606,7 +1823,8 @@ void Editor::refresh() {
     chordMidi.setTooltip(output == 2 ? "MPE uses channels 2-16 for the melody, so chord MIDI on channel 16 stays off."
                                      : "Send the sounding chord voices on MIDI channel 16 while With chords plays. "
                                        "Internal sound does not have to be on.");
-    roll.setEditable(!draft);
+    roll.setEditable(!draft && !processor.isComparing() && !processor.isAuditioningChords() &&
+                     (selectedTrack != 1 || generatedBass));
     applyDraft.setVisible(draft && (!chordPage && !microPage && !compositionPage));
     discardDraft.setVisible(draft && (!chordPage && !microPage && !compositionPage));
     phraseInfo.setVisible(!draft && (!chordPage && !microPage && !compositionPage));
@@ -1621,6 +1839,7 @@ void Editor::refresh() {
     tuning.setEnabled(microtonal);
     bendRange.setEnabled(output == 1);
 
+    updateLayerControls();
     compare.setEnabled(processor.hasComparison());
     clearA.setEnabled(processor.hasComparison());
     bool toolsChanged = false;
@@ -1628,9 +1847,9 @@ void Editor::refresh() {
         toolsChanged |= tool.isVisible() != visible;
         tool.setVisible(visible);
     };
-    showTool(compare, (!chordPage && !microPage && !compositionPage) && processor.hasComparison());
-    showTool(clearA, (!chordPage && !microPage && !compositionPage) && processor.hasComparison());
-    showTool(finishCapture, (!chordPage && !microPage && !compositionPage) && capturePhrase.getToggleState());
+    showTool(compare, workflowPage == 7 && (!chordPage && !microPage && !compositionPage) && processor.hasComparison());
+    showTool(clearA, workflowPage == 7 && (!chordPage && !microPage && !compositionPage) && processor.hasComparison());
+    showTool(finishCapture, workflowPage == 7 && (!chordPage && !microPage && !compositionPage) && capturePhrase.getToggleState());
     if (toolsChanged)
         resized();
     compare.setButtonText(processor.isComparing() ? tr("Hear B") : tr("Hear A"));
@@ -1640,6 +1859,85 @@ void Editor::refresh() {
                                  : "Capture the selected variation as a groove reference.");
     undo.setEnabled(processor.canUndo() && !draft);
     redo.setEnabled(processor.canRedo() && !draft);
+}
+void Editor::updateBassMenu() {
+    bassMenuFamily = bassFamily;
+    bassStyle.clear(juce::dontSendNotification);
+    bassStyle.addItem(tr("Bass from melody"), 3);
+    bassStyle.addItem(tr("Chord roots"), 2);
+    if (bassFamily)
+        bassStyle.addItem(tr("Use family setting"), 4);
+}
+void Editor::selectTrack(int track) {
+    selectedTrack = juce::jlimit(0, 3, track);
+    pendingTrack = 0;
+    refreshDisplay();
+}
+void Editor::requestLayer(int track) {
+    if (track < 1 || track > 3 || processor.isGeneratingLayer())
+        return;
+    pendingTrack = track;
+    pendingSlot = processor.selectedIndex();
+    processor.generatePhraseLayer(track);
+    refreshDisplay();
+}
+void Editor::updateLayerControls() {
+    if (chordPage || microPage || compositionPage)
+        return;
+    const bool busy = processor.isGeneratingLayer();
+    const bool editable = melodyHasNotes && !processor.hasDraft() && !processor.isComparing() &&
+                          !processor.isAuditioningChords() && !processor.isGenerating() && !busy;
+    const bool showMix = tracksPresent[1] || tracksPresent[2] || tracksPresent[3] ||
+                         trackMuted[0] || processor.soloedPhraseLayer() == 0;
+    const bool mixLayoutChanged = trackMutes[0].isVisible() != showMix;
+    const bool phrasePlayback = !processor.hasDraft() && !processor.isComparing() && !processor.isAuditioningChords();
+    for (int i = 0; i < 4; ++i) {
+        const bool exists = tracksPresent[i];
+        trackButtons[i].setVisible(exists);
+        trackButtons[i].setEnabled(i == 0 || phrasePlayback);
+        trackMutes[i].setEnabled(phrasePlayback);
+        trackSolos[i].setEnabled(phrasePlayback);
+        trackButtons[i].setToggleState(selectedTrack == i, juce::dontSendNotification);
+        trackMutes[i].setVisible(exists && showMix);
+        trackSolos[i].setVisible(exists && showMix);
+        trackMutes[i].setToggleState(trackMuted[i], juce::dontSendNotification);
+        trackSolos[i].setToggleState(processor.soloedPhraseLayer() == i, juce::dontSendNotification);
+    }
+    if (bassMenuFamily != bassFamily)
+        updateBassMenu();
+    const bool legacy = selectedTrack == 1 && !generatedBass;
+    const bool layoutChanged = bassStyle.isVisible() != legacy;
+    bassStyle.setVisible(legacy);
+    bassStyle.setEnabled(editable);
+    bassStyle.setSelectedId(legacyBassMode + 1, juce::dontSendNotification);
+    addLayer.setTextWhenNothingSelected(tr(busy ? "Generating part..." : "+ Add part..."));
+    addLayer.setVisible(busy || !(generatedBass && tracksPresent[2] && tracksPresent[3]));
+    addLayer.setEnabled(editable);
+    addLayer.setItemEnabled(1, !generatedBass);
+    addLayer.setItemEnabled(2, !tracksPresent[2]);
+    addLayer.setItemEnabled(3, !tracksPresent[3]);
+    addLayer.setItemEnabled(4, !tracksPresent[1]);
+    for (auto* control : std::initializer_list<juce::Component*>{&bars, &grid, &meter, &grouping, &groupingEntry, &hostMeter, &phraseType})
+        control->setVisible(selectedTrack == 0);
+    mode.setVisible(selectedTrack == 0 && (searchOpen || processor.parameters.getRawParameterValue("mode")->load() != 0));
+    low.setVisible(selectedTrack != 1 && !searchOpen);
+    high.setVisible(selectedTrack != 1 && !searchOpen);
+    generate.setVisible(selectedTrack == 0);
+    evolve.setVisible(selectedTrack == 0);
+    buildFamily.setVisible(selectedTrack == 0);
+    regenerateLayer.setVisible(selectedTrack > 0);
+    regenerateLayer.setEnabled(editable || busy);
+    if (selectedTrack > 0) {
+        const char* names[]{"", "New bass take", "New riff take", "New motif take"};
+        regenerateLayer.setButtonText(tr(busy ? "Cancel part search" : names[selectedTrack]));
+    }
+    removeLayer.setVisible(selectedTrack > 0);
+    removeLayer.setEnabled(editable);
+    editNotes.setVisible(!legacy);
+    editNotes.setEnabled(!processor.hasDraft() && !processor.isComparing() && !processor.isAuditioningChords());
+    workflowMenu.setVisible(selectedTrack == 0);
+    if (layoutChanged || mixLayoutChanged)
+        resized();
 }
 void Editor::advanceVisuals() {
     const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
@@ -1672,7 +1970,7 @@ void Editor::advanceVisuals() {
     if (showingAudible)
         beat = std::fmod(std::max(0.0, beat), processor.displayedClip().length);
     roll.setPlayhead(showingAudible ? beat : -1);
-    roll.setActivity(processor.audibleChords() || processor.isCompositionPlaying()
+    roll.setActivity(selectedTrack > 0 || processor.audibleChords() || processor.isCompositionPlaying()
                          ? GeneticVSTComposerJUCEAudioProcessor::VisualState{} : state,
                      showingAudible, animate, elapsed);
     activity.update(state.outputPeak, midiEnergy, state.noteOnSerial, running, searching,
@@ -1765,16 +2063,16 @@ void Editor::refreshDisplay() {
         shownStatusSerial = statusSerial;
     }
     const bool busy = processor.isGenerating();
-    generate.setButtonText(busy ? tr("Cancel search  ") +
+    generate.setButtonText(processor.isGeneratingLayer() ? tr("Cancel part search") : busy ? tr("Cancel search  ") +
                                       juce::String(int(processor.generationProgress() * 100)) + "%"
                                 : tr("Generate melody bank"));
-    buildFamily.setEnabled(!busy && !processor.hasDraft());
-    newRole.setEnabled(!busy && !processor.hasDraft());
-    newRole.setVisible(!chordPage && !microPage && !compositionPage && shownRiffKey > 0);
-    familyBass.setVisible(!chordPage && !microPage && !compositionPage && shownRiffKey >= 0);
-    evolve.setEnabled(!busy && !processor.hasDraft());
+    buildFamily.setEnabled(selectedTrack == 0 && !busy && !processor.hasDraft() && !processor.isGeneratingLayer());
+    newRole.setEnabled(selectedTrack == 0 && !busy && !processor.hasDraft() && !processor.isGeneratingLayer());
+    newRole.setVisible(!chordPage && !microPage && !compositionPage && shownRiffKey > 0 && selectedTrack == 0);
+    familyBass.setVisible(workflowPage == 7 && !chordPage && !microPage && !compositionPage && shownRiffKey >= 0);
+    evolve.setEnabled(selectedTrack == 0 && !busy && !processor.hasDraft() && !processor.isGeneratingLayer());
     updateSelectionControls();
-    generate.setEnabled(busy || !processor.hasDraft());
+    generate.setEnabled(busy || (selectedTrack == 0 && !processor.hasDraft() && !processor.isGeneratingLayer()));
     const bool melodyPreview = processor.previewRequested() && !processor.isAuditioningChords();
     play.setPlaying(melodyPreview);
     play.setButtonText(tr(melodyPreview ? "Stop" : "Play"));
@@ -1916,7 +2214,9 @@ void Editor::filesDropped(const juce::StringArray& files, int, int) {
     if (!isInterestedInFileDrag(files))
         return;
     juce::File file(files[0]);
-    auto result = file.hasFileExtension("genetic") ? processor.loadBank(file) : processor.importMidi(file);
+    auto result = file.hasFileExtension("genetic") ? processor.loadBank(file)
+                  : selectedTrack > 0 && !chordPage && !compositionPage ? processor.importPhraseLayer(selectedTrack, file)
+                                                                      : processor.importMidi(file);
     if (result.failed())
         processor.setStatus(result.getErrorMessage());
     else if (file.hasFileExtension("genetic"))
@@ -2118,7 +2418,9 @@ void Editor::chooseFile(int action) {
                : (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles);
     const double rangeStart = roll.regionStart(), rangeEnd = roll.regionEnd();
     juce::Component::SafePointer<Editor> safe(this);
-    chooser->launchAsync(flags, [safe, action, rangeStart, rangeEnd](const juce::FileChooser& dialog) {
+    const int targetTrack = selectedTrack;
+    const int targetSlot = processor.selectedIndex();
+    chooser->launchAsync(flags, [safe, action, targetTrack, targetSlot, rangeStart, rangeEnd](const juce::FileChooser& dialog) {
         if (!safe)
             return;
         auto file = dialog.getResult();
@@ -2129,7 +2431,12 @@ void Editor::chooseFile(int action) {
         if (action == 2)
             file = file.withFileExtension("genetic");
         auto& p = safe->processor;
-        auto result = action == 0   ? p.importMidi(file)
+        if (action == 0 && p.selectedIndex() != targetSlot) {
+            p.setStatus("Select the original variation to import this file.");
+            return;
+        }
+        auto result = action == 0 && targetTrack > 0 ? p.importPhraseLayer(targetTrack, file)
+                      : action == 0 ? p.importMidi(file)
                       : action == 1 ? p.exportMidi(file)
                       : action == 2 ? p.saveBank(file)
                       : action == 3 ? p.loadBank(file)
@@ -2153,8 +2460,8 @@ void Editor::chooseFile(int action) {
 void Editor::startMidiDrag() {
     auto file = juce::File::getSpecialLocation(juce::File::tempDirectory)
                     .getNonexistentChildFile(
-                        "Genetic-Variation-" + juce::String(processor.selectedIndex() + 1), ".mid", false);
-    auto result = processor.exportMidi(file);
+                        "Genetic-" + juce::String(trackNames[selectedTrack]) + "-" + juce::String(processor.selectedIndex() + 1), ".mid", false);
+    auto result = processor.exportPhraseLayer(selectedTrack, file);
     if (result.failed()) {
         processor.setStatus(result.getErrorMessage());
         return;

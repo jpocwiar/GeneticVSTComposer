@@ -113,8 +113,20 @@ class GeneticVSTComposerJUCEAudioProcessorEditor : public juce::AudioProcessorEd
     juce::Label hostTempoReadout, status, phraseTitle, phraseInfo, tempoInfo;
     juce::TextButton captureA{"Capture A"}, compare{"Hear A"}, clearA{"Clear A"};
     juce::Label playbackInfo, workflowInfo, regionInfo;
-    std::array<juce::TextButton, 7> workflowTabs;
-    int workflowPage = 0;
+    juce::ComboBox workflowMenu, bassStyle, addLayer;
+    std::array<juce::TextButton, 4> trackButtons, trackMutes, trackSolos;
+    juce::TextButton regenerateLayer, removeLayer;
+    std::array<bool, 4> tracksPresent{true, false, false, false}, trackMuted{};
+    bool generatedBass = false, bassFamily = false, bassMenuFamily = false, melodyHasNotes = false;
+    int selectedTrack = 0, shownTrack = -1, pendingTrack = 0, pendingSlot = -1;
+    int workflowPage = -1, shownFamilyMode = -1, legacyBassMode = 0;
+    juce::String inheritedMeter, inheritedGrouping, inheritedBars, inheritedGrid;
+    bool searchOpen = false;
+    void showSearch(bool);
+    void updateBassMenu();
+    void updateLayerControls();
+    void selectTrack(int track);
+    void requestLayer(int track);
     juce::TextButton allTime{"Whole phrase"}, exportRange{"Export range..."}, simplify{"Simplify"},
         movement{"More movement"}, answer{"Answer"}, resolve{"Resolve"};
     juce::TextEditor chordText;

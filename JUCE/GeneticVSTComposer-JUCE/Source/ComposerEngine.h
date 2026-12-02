@@ -29,6 +29,10 @@ struct Clip {
     // -1 is a legacy/unclassified clip; 0 development, 1 response, 2 contrast.
     int family = -1;
     int riffKey = -1; // Physical key in an explicitly built performance family.
+    // -1 inherits the family setting on riff keys and means no bass on an ordinary phrase.
+    int phraseBass = -1;
+    int bassMode(int familyMode) const { return phraseBass >= 0 ? phraseBass : (riffKey >= 0 ? familyMode : 0); }
+    bool hasBassArrangement() const { return riffKey >= 0 || phraseBass > 0; }
 };
 bool samePlayback(const Clip&, const Clip&);
 using Bank = std::array<Clip, slotCount>;

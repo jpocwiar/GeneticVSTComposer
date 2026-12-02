@@ -225,8 +225,12 @@ void Processor::prepareToPlay(double sampleRate, int) {
     (void)composer::scaleIntervals(0);
     rate = sampleRate;
     bassVoice = {};
+    layerPlayers = {};
+    reservedLayerChannels = 0;
     bassMidiNote = -1;
     lastBassMode = 0;
+    audioBassSolo = false;
+    soloBassSlot.store(-1);
     familyLatch.store(false);
     voices = {};
     microVoices = {};
@@ -361,6 +365,33 @@ composer::Clip Processor::displayedClip() const {
     std::lock_guard<std::mutex> lock(documentMutex);
     return draftActive && draftSlot == selected.load() ? draft : bank[selected.load()];
 }
+composer::Clip Processor::displayedBassClip() const {
+    std::lock_guard<std::mutex> lock(documentMutex);
+    const int slot = selected.load();
+    const bool showDraft = draftActive && draftSlot == slot;
+    const auto& clip = showDraft ? draft : bank[slot];
+    const int mode = clip.bassMode(int(cached.familyBass->load()));
+    if (mode == 0) return {};
+    return (*pendingBass)[showDraft ? composer::slotCount + 1 : slot][mode - 1];
+}
+void Processor::setPhraseBass(int mode) {
+    std::lock_guard<std::mutex> lock(documentMutex);
+    const int slot = selected.load();
+    const bool showDraft = draftActive && draftSlot == slot;
+    auto& clip = showDraft ? draft : bank[slot];
+    const bool stored = layers[slot] && layers[slot]->clips[0].count;
+    if (!clip.count || mode < -1 || mode > 2 || (clip.phraseBass == mode && !stored))
+        return;
+    if (!showDraft) pushHistoryLocked();
+    if (stored && !showDraft) {
+        auto set = editableLayersLocked(slot);
+        set->clips[0] = {};
+        layers[slot] = std::move(set);
+    }
+    clip.phraseBass = mode;
+    if (clip.bassMode(int(cached.familyBass->load())) == 0) soloBassSlot.store(-1);
+    publishLocked();
+}
 juce::String Processor::statusText() const {
     std::lock_guard<std::mutex> lock(documentMutex);
     return interfaceText(status, interfaceLanguage.load());
@@ -380,10 +411,19 @@ void Processor::setStatus(const juce::String& text) {
     std::lock_guard<std::mutex> lock(documentMutex);
     assignStatusLocked(text);
 }
+bool Processor::selectSlot(int slot) noexcept {
+    const int previous = selected.exchange(slot);
+    if (previous != slot) {
+        soloLayer.store(-1);
+        int expected = previous;
+        soloBassSlot.compare_exchange_strong(expected, -1);
+    }
+    return previous != slot;
+}
 void Processor::selectClip(int index) {
     index = juce::jlimit(0, 11, index);
     std::lock_guard<std::mutex> lock(documentMutex);
-    const bool changed = selected.exchange(index) != index;
+    const bool changed = selectSlot(index);
     if (changed && draftActive) {
         draftActive = false;
         assignStatusLocked("Preview discarded after selecting another variation.");
@@ -393,10 +433,11 @@ void Processor::selectClip(int index) {
         audibleSlot.store(index);
 }
 Processor::Document Processor::documentLocked() const {
-    return {bank, customHarmony, grooveReference, grooveLoaded, chordClip, composition};
+    return {bank, customHarmony, grooveReference, grooveLoaded, chordClip, composition, layers};
 }
 void Processor::restoreDocumentLocked(const Document& d) {
     bank = d.bank;
+    layers = d.layers;
     customHarmony = d.harmony;
     chordClip = d.chords;
     composition = d.composition;
@@ -426,16 +467,25 @@ composer::Settings Processor::bassSettingsLocked() const {
     return s;
 }
 void Processor::publishLocked() {
+    alignLayerLengthsLocked();
+    const int solo = soloLayer.load();
+    if (solo > 0) {
+        const int slot = selected.load();
+        const auto& set = layers[slot];
+        if ((!set || !set->clips[solo - 1].count) &&
+            !(solo == 1 && bank[slot].bassMode(int(cached.familyBass->load()))))
+            soloLayer.store(-1);
+    }
     const auto s = bassSettingsLocked();
     bassRoot = s.root;
     bassScale = s.scale;
     bassProgression = s.progression;
-    bool hasFamily = false;
+    bool hasBass = false;
     auto prepare = [&](int idx, const composer::Clip& clip) {
-        hasFamily |= clip.riffKey >= 0;
+        hasBass |= clip.hasBassArrangement();
         auto& pair = (*bassScratch)[size_t(idx)];
         for (int mode = 0; mode < 2; ++mode) {
-            if (clip.riffKey >= 0)
+            if (clip.hasBassArrangement())
                 pair[mode] = composer::riffBass(clip, s, mode == 0);
             else
                 pair[mode].count = 0;
@@ -447,7 +497,14 @@ void Processor::publishLocked() {
     prepare(composer::slotCount + 1, draft);
     juce::SpinLock::ScopedLockType lock(exchangeLock);
     bassScratch.swap(pendingBass);
-    pendingFamilyAudio = hasFamily;
+    pendingBassAudio = hasBass;
+    for (size_t i = 0; i < pendingLayers.size(); ++i) {
+        const auto& next = i < layers.size() ? layers[i] : comparisonLayers;
+        if (pendingLayers[i] != next) {
+            pendingLayers[i] = next;
+            ++pendingLayerVersions[i];
+        }
+    }
     pendingBank = bank;
     pendingComparison = comparison;
     pendingDraft = draft;
@@ -890,7 +947,8 @@ void Processor::serviceMessageThread() {
         std::lock_guard<std::mutex> lock(documentMutex);
         if ((bassRoot != int(param("root")) || bassScale != scaleIndex() ||
              bassProgression != progressionIndex()) &&
-            std::any_of(bank.begin(), bank.end(), [](const auto& c) { return c.riffKey >= 0; }))
+            (draft.hasBassArrangement() || comparison.hasBassArrangement() ||
+             std::any_of(bank.begin(), bank.end(), [](const auto& c) { return c.hasBassArrangement(); })))
             publishLocked();
     }
     if (microtonalMode.load()) {
@@ -1179,13 +1237,16 @@ void Processor::performRiffSearch(const SearchJob& job) {
             pushHistoryLocked();
             if (job.familyTarget < 0) {
                 theme.favourite = bank[0].favourite;
+                layers[0] = layers[job.familySource];
                 bank[0] = theme;
             }
             for (int i = 1; i < composer::slotCount; ++i)
-                if ((*result)[i].count)
+                if ((*result)[i].count) {
+                    layers[i].reset();
                     bank[i] = (*result)[i];
+                }
             if (job.familyTarget < 0 && selected.load() == job.familySource)
-                selected.store(0);
+                selectSlot(0);
             publishLocked();
             assignStatusLocked(
                 job.familyTarget < 0
@@ -1348,6 +1409,10 @@ void Processor::beginMicrotonalSearch(bool evolve, int action) {
     searchThread->submit(std::move(job));
 }
 void Processor::performSearch(SearchJob job) {
+    if (job.layerTrack) {
+        performLayerSearch(job);
+        return;
+    }
     if (job.familyTarget != -2) {
         performRiffSearch(job);
         return;
@@ -1378,8 +1443,10 @@ void Processor::performSearch(SearchJob job) {
                 pushHistoryLocked();
                 const bool pinned = bank[size_t(job.regionSlot)].favourite;
                 const int role = bank[size_t(job.regionSlot)].riffKey;
+                const int bass = bank[size_t(job.regionSlot)].phraseBass;
                 bank[size_t(job.regionSlot)] = results.front();
                 bank[size_t(job.regionSlot)].riffKey = role;
+                bank[size_t(job.regionSlot)].phraseBass = bass;
                 bank[size_t(job.regionSlot)].favourite = pinned;
                 publishLocked();
                 assignStatusLocked("Range optimised. The remaining notes and other variations are unchanged.");
@@ -1393,12 +1460,13 @@ void Processor::performSearch(SearchJob job) {
                     if (!bank[size_t(index)].favourite) {
                         if (next == 0)
                             bestSlot = index;
+                        layers[size_t(index)].reset();
                         bank[size_t(index)] = results[size_t(next++)];
                         bank[size_t(index)].riffKey = -1;
                     }
                 }
                 if (job.selectBest && bestSlot >= 0)
-                    selected.store(bestSlot);
+                    selectSlot(bestSlot);
                 publishLocked();
                 assignStatusLocked("Ready: " + juce::String(s.generations) + " generations x " +
                                    juce::String(s.population) +
@@ -1727,7 +1795,7 @@ void Processor::applyDraft() {
         return;
     pushHistoryLocked();
     bank[draftSlot] = draft;
-    selected.store(draftSlot);
+    selectSlot(draftSlot);
     draftActive = false;
     publishLocked();
     assignStatusLocked("Preview applied to the selected variation. Undo restores the original.");
@@ -1743,6 +1811,7 @@ void Processor::discardDraft() {
 }
 void Processor::captureComparison() {
     std::lock_guard<std::mutex> lock(documentMutex);
+    comparisonLayers = layers[selected.load()];
     comparison = draftActive && draftSlot == selected.load() ? draft : bank[selected.load()];
     comparisonAvailable.store(true);
     compareRequested.store(false);
@@ -1759,6 +1828,7 @@ void Processor::toggleComparison() {
         return;
     }
     chordPreview.store(false);
+    soloPhraseLayer(-1);
     compareRequested.store(!compareRequested.load());
     setStatus(param("quantiseSwitch") > 0.5f && playing.load() ? "A/B change queued for the next loop."
                                                                : "A/B audition changed.");

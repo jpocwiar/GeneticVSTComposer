@@ -453,6 +453,7 @@ void sanitise(Clip& clip) {
         clip.denominator = 4;
     clip.groupCount = std::clamp(clip.groupCount, 0, 16);
     clip.family = std::clamp(clip.family, -1, 2);
+    clip.phraseBass = std::clamp(clip.phraseBass, -1, 2);
     if (clip.riffKey < 0 || clip.riffKey >= slotCount)
         clip.riffKey = -1;
     if (!unitDenominator(clip.groupUnit))
@@ -1345,7 +1346,7 @@ struct Evolution {
     }
     int level(double time) const { return metricWeight(time, s); }
     bool structured() const {
-        if (s.creative || s.regionOnly || s.lockRhythm || s.mode == 2 || s.phraseType >= 2)
+        if ((s.creative && !s.creative->ensemble) || s.regionOnly || s.lockRhythm || s.mode == 2 || s.phraseType >= 2)
             return false;
         return !parent || (s.mutation > 0 && parent->count && parent->notes[0].start < cellLength() &&
                            std::none_of(parent->notes.begin(), parent->notes.begin() + parent->count,
@@ -1851,7 +1852,7 @@ struct Evolution {
         mutateRhythm(c, amount);
         shape(c);
         constrainMicro(c);
-        if (s.creative && amount > 0 && random() < amount * 0.45f) {
+        if (s.creative && !s.creative->ensemble && amount > 0 && random() < amount * 0.45f) {
             const int classification = c.family >= 0 ? c.family : std::max(0, family);
             const auto action = classification == 1   ? DevelopmentAction::Answer
                                 : classification == 2 ? DevelopmentAction::Contrast
@@ -2201,7 +2202,9 @@ std::vector<Clip> generate(Settings s, const Clip* source, const std::atomic<boo
         return {};
     const auto budget = searchBudget(s);
     const int size = budget.population, rounds = budget.generations;
-    const int islands = s.creative ? 3 : size >= 64 ? 4 : 1;
+    const bool layerSearch = s.creative && s.creative->ensemble;
+    const bool searchFamilies = s.creative && !layerSearch;
+    const int islands = searchFamilies ? 3 : size >= 64 ? 4 : 1;
     std::vector<int> counts(size_t(islands), size / islands);
     for (int extra = 0; extra < size % islands; ++extra)
         ++counts[size_t(extra)];
@@ -2233,13 +2236,13 @@ std::vector<Clip> generate(Settings s, const Clip* source, const std::atomic<boo
         settings.seed = mixSeed(s.seed, index);
         island.emplace_back(settings, source, counts[size_t(index)]);
         auto& current = island.back();
-        current.evolution.family = s.creative ? index : -1;
+        current.evolution.family = searchFamilies ? index : -1;
         int memberIndex = 0;
         for (auto& clip : current.population) {
             if (cancelled.load())
                 return {};
             clip = source ? *source : current.evolution.fresh();
-            if (s.creative) {
+            if (searchFamilies) {
                 // Each specialist searches a different relationship to the same source idea.
                 if (!source && s.creative->preserveHook && s.creative->hook.count > 0) {
                     auto hook = s.creative->hook;
@@ -2301,11 +2304,11 @@ std::vector<Clip> generate(Settings s, const Clip* source, const std::atomic<boo
         if (s.tension == 0.0f && s.harmony.count)
             articulateCustomHarmony(clip, s);
         current.evolution.constrainRegion(clip);
-        if (s.creative)
+        if (searchFamilies)
             clip.family = current.evolution.family;
         if (s.regionOnly)
             current.evolution.constrainMicro(clip);
-        if (!source && !s.creative && s.phraseType == 0 && clip.count) {
+        if (!source && !searchFamilies && s.phraseType == 0 && clip.count) {
             auto& first = clip.notes[0];
             first.duration += first.start;
             first.start = 0;
@@ -2324,7 +2327,7 @@ std::vector<Clip> generate(Settings s, const Clip* source, const std::atomic<boo
     std::vector<ArchiveEntry> creativeArchive;
     std::array<int, 81> archiveBins;
     archiveBins.fill(-1);
-    if (s.creative)
+    if (searchFamilies)
         creativeArchive.reserve(81);
     for (int generation = 0; generation <= rounds; ++generation) {
         if (cancelled.load())
@@ -2332,7 +2335,7 @@ std::vector<Clip> generate(Settings s, const Clip* source, const std::atomic<boo
         pool.run(size, scoreMember);
         if (cancelled.load())
             return {};
-        if (s.creative) {
+        if (searchFamilies) {
             // Quality-diversity archive: keep a scored elite for each family, density,
             // contour direction and syncopation band, including earlier generations.
             for (const auto& current : island)
@@ -2373,7 +2376,7 @@ std::vector<Clip> generate(Settings s, const Clip* source, const std::atomic<boo
             globalBest = std::max(globalBest, current.scores[size_t(current.order.front())]);
             total = std::accumulate(current.scores.begin(), current.scores.end(), total);
         }
-        if (!s.creative && islands > 1 && generation > 0 && generation % 10 == 0) {
+        if (!searchFamilies && islands > 1 && generation > 0 && generation % 10 == 0) {
             for (int index = 0; index < islands; ++index) {
                 auto& current = island[size_t(index)];
                 const auto& neighbor = island[size_t((index + 1) % islands)];
@@ -2440,7 +2443,7 @@ std::vector<Clip> generate(Settings s, const Clip* source, const std::atomic<boo
                         sanitise(child);
                 }
                 current.evolution.mutate(child, std::min(1.0f, baseMutation * current.mutationScale));
-                if (s.creative)
+                if (searchFamilies)
                     child.family = current.evolution.family;
                 next.push_back(std::move(child));
             }
@@ -2463,7 +2466,9 @@ std::vector<Clip> generate(Settings s, const Clip* source, const std::atomic<boo
     std::iota(rank.begin(), rank.end(), 0);
     std::stable_sort(rank.begin(), rank.end(),
                      [&](int a, int b) { return rankedScores[size_t(a)] > rankedScores[size_t(b)]; });
-    if (s.creative && !s.regionOnly) {
+    if (layerSearch)
+        return {ranked[size_t(rank.front())]};
+    if (searchFamilies && !s.regionOnly) {
         std::vector<Clip> families;
         families.reserve(slotCount);
         std::vector<bool> used(ranked.size(), false);

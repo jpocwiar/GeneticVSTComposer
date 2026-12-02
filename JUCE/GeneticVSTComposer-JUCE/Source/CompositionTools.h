@@ -10,7 +10,9 @@ struct PreferenceModel {
     std::array<double, featureCount> weights{};
     uint32_t comparisons = 0;
 };
+class EnsembleContext;
 struct CreativeContext {
+    std::shared_ptr<const EnsembleContext> ensemble;
     Clip hook, drums, bass;
     bool preserveHook = false;
     float identity = 0.75f, contextAmount = 0.6f;
@@ -21,6 +23,10 @@ struct CreativeScores {
     double identity = 0, gestures = 0, context = 0, role = 0, preference = 0;
 };
 
+// Generate one independent part against the immutable source phrase and all stored companions.
+Clip generateLayer(const Clip& melody, const std::vector<Clip>& companions, InstrumentRole role,
+                   Settings settings, const std::atomic<bool>* cancelled = nullptr, const Clip* oldPart = nullptr,
+                   const std::function<void(float)>& progress = {});
 const char* roleName(InstrumentRole);
 const char* familyName(int family);
 // Transform a phrase while retaining its length, metadata, protected onsets and exact locks.

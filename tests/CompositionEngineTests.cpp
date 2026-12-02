@@ -333,6 +333,52 @@ void testCreativeSearch() {
     cancelled.store(true);
     check(generate(settings, nullptr, cancelled).empty(), "cancelled creative search returned results");
 }
+void testEnsembleLayerSearch() {
+    auto melody = motif();
+    melody.numerator = 5;
+    melody.length = 10;
+    melody.groups = {3, 2};
+    melody.groupCount = 2;
+    Settings settings;
+    settings.seed = 4771;
+    settings.population = 32;
+    settings.generations = 10;
+    auto bass = generateLayer(melody, {}, InstrumentRole::Bass, settings);
+    check(bass.count > 2 && bass.length == 10 && bass.numerator == 5 && bass.groups == melody.groups &&
+              bass.groupCount == 2 && bass.notes[0].start == 0,
+          "genetic bass did not follow the source meter, duration, and opening accent");
+    for (int i = 0; i < bass.count; ++i)
+        check(bass.notes[size_t(i)].pitch < 56, "added bass was outside its register");
+    auto sustained = melody;
+    sustained.count = 1;
+    sustained.notes[0] = {0, 10, 64, 110};
+    auto changed = sustained;
+    changed.notes[0].pitch = 66;
+    const auto arp = generateLayer(melody, {bass, sustained}, InstrumentRole::Arpeggio, settings);
+    const auto other = generateLayer(melody, {bass, changed}, InstrumentRole::Arpeggio, settings);
+    check(arp.count > 0 && !sameClip(arp, other),
+          "changing the second companion had no effect on a fixed-seed motif search");
+    check(sameClip(arp, generateLayer(melody, {bass, sustained}, InstrumentRole::Arpeggio, settings)),
+          "ensemble search depends on worker scheduling");
+    check(generateLayer(melody, {bass, arp}, InstrumentRole::Riff, settings).count > 0,
+          "could not search a riff against bass and motif");
+    auto old = arp;
+    auto& protectedNote = old.notes[size_t(old.count / 2)];
+    protectedNote.locked = true;
+    protectedNote.cents = 24;
+    protectedNote.velocity = 77;
+    const auto preserved = generateLayer(melody, {bass}, InstrumentRole::Arpeggio, settings, nullptr, &old);
+    check(std::count_if(preserved.notes.begin(), preserved.notes.begin() + preserved.count,
+                        [&](const Note& n) { return sameNote(n, protectedNote); }) == 1,
+          "regenerating a layer changed or duplicated an exact locked note");
+    check(sameClip(arp, generateLayer(melody, {bass, sustained}, InstrumentRole::Arpeggio, settings, nullptr, &arp)),
+          "regenerating an unlocked layer accidentally reused its old part");
+    check(!generateLayer(Clip{}, {}, InstrumentRole::Bass, settings).count,
+          "empty source melody returned an unrelated bass");
+    std::atomic<bool> stop{true};
+    check(!generateLayer(melody, {bass}, InstrumentRole::Arpeggio, settings, &stop).count,
+          "cancelling an ensemble search returned a part");
+}
 } // namespace
 
 void runCompositionEngineTests() {
@@ -343,4 +389,5 @@ void runCompositionEngineTests() {
     testRelativeIdentityAndPreferences();
     testContextAndGestures();
     testCreativeSearch();
+    testEnsembleLayerSearch();
 }

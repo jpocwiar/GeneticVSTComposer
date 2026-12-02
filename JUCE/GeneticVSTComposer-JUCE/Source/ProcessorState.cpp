@@ -5,6 +5,7 @@
 using Processor = GeneticVSTComposerJUCEAudioProcessor;
 
 namespace {
+constexpr int maxBankBytes = 12 * 1024 * 1024;
 juce::ValueTree clipState(const composer::Clip& c, const char* type) {
     juce::ValueTree clip(type);
     clip.setProperty("length", c.length, nullptr);
@@ -13,6 +14,7 @@ juce::ValueTree clipState(const composer::Clip& c, const char* type) {
     clip.setProperty("denominator", c.denominator, nullptr);
     clip.setProperty("favourite", c.favourite, nullptr);
     clip.setProperty("seed", juce::int64(c.seed), nullptr);
+    if (c.phraseBass >= 0) clip.setProperty("phraseBass", c.phraseBass, nullptr);
     if (c.riffKey >= 0)
         clip.setProperty("riffKey", c.riffKey, nullptr);
     if (c.family >= 0)
@@ -68,6 +70,7 @@ bool readClipState(const juce::ValueTree& child, composer::Clip& c) {
     c.favourite = child.getProperty("favourite", false);
     c.seed = uint32_t(juce::int64(child.getProperty("seed", 0)));
     c.riffKey = int(child.getProperty("riffKey", -1));
+    c.phraseBass = int(child.getProperty("phraseBass", -1));
     c.family = juce::jlimit(-1, 2, int(child.getProperty("family", -1)));
     if (child.hasProperty("groups")) {
         std::string error;
@@ -84,6 +87,50 @@ bool readClipState(const juce::ValueTree& child, composer::Clip& c) {
                 int(note.getProperty("pitch", 60)),      int(note.getProperty("velocity", 96)),
                 bool(note.getProperty("locked", false)), int(note.getProperty("cents", 0))};
     composer::sanitise(c);
+    return true;
+}
+// Slot 0..11 belongs to the melody bank. The last slot is the captured A comparison.
+bool appendLayers(juce::ValueTree& state, int slot,
+                  const std::shared_ptr<const Processor::PhraseLayers>& layers) {
+    if (!layers)
+        return false;
+    juce::ValueTree ensemble("PhraseLayers");
+    int muteMask = 0;
+    for (size_t i = 0; i < layers->muted.size(); ++i)
+        if (layers->muted[i])
+            muteMask |= 1 << i;
+    for (size_t i = 0; i < layers->clips.size(); ++i) {
+        const auto& part = layers->clips[i];
+        if (!part.count)
+            continue;
+        auto child = clipState(part, "Part");
+        child.setProperty("track", int(i + 1), nullptr);
+        ensemble.appendChild(child, nullptr);
+    }
+    if (muteMask == 0 && !ensemble.getNumChildren())
+        return false;
+    ensemble.setProperty("slot", slot, nullptr);
+    ensemble.setProperty("muteMask", muteMask, nullptr);
+    state.appendChild(ensemble, nullptr);
+    return true;
+}
+
+bool readLayers(const juce::ValueTree& ensemble, std::shared_ptr<const Processor::PhraseLayers>& result) {
+    const int mask = ensemble.getProperty("muteMask", 0);
+    if (mask < 0 || mask > 15 || ensemble.getNumChildren() > 3 || (!mask && !ensemble.getNumChildren()))
+        return false;
+    auto layers = std::make_shared<Processor::PhraseLayers>();
+    for (size_t i = 0; i < layers->muted.size(); ++i)
+        layers->muted[i] = (mask & (1 << i)) != 0;
+    for (const auto& child : ensemble) {
+        const int track = child.getProperty("track", 0);
+        if (!child.hasType("Part") || track < 1 || track > int(layers->clips.size()))
+            return false;
+        auto& clip = layers->clips[size_t(track - 1)];
+        if (clip.count || !readClipState(child, clip) || !clip.count || child.getNumChildren() != clip.count)
+            return false;
+    }
+    result = std::move(layers);
     return true;
 }
 // Validate saved inversions against the harmonic timeline before changing any live state.
@@ -276,20 +323,27 @@ void Processor::getStateInformation(juce::MemoryBlock& dest) {
             state.addChild(clipState(grooveReference, "Groove"), -1, nullptr);
         if (comparisonAvailable.load())
             state.addChild(clipState(comparison, "Comparison"), -1, nullptr);
+        bool hasLayers = false;
+        for (size_t i = 0; i < layers.size(); ++i)
+            hasLayers |= appendLayers(state, int(i), layers[i]);
+        if (comparisonAvailable.load())
+            hasLayers |= appendLayers(state, composer::slotCount, comparisonLayers);
+        if (hasLayers)
+            state.setProperty("version", 8, nullptr);
         // Unapplied previews are deliberately excluded from the saved document.
     }
     if (auto xml = state.createXml())
         copyXmlToBinary(*xml, dest);
 }
 bool Processor::restore(const void* data, int size) {
-    if (data == nullptr || size <= 0 || size > 4 * 1024 * 1024)
+    if (data == nullptr || size <= 0 || size > maxBankBytes)
         return false;
     const auto xml = getXmlFromBinary(data, size);
     if (!xml || !xml->hasTagName("GeneticComposer"))
         return false;
     const auto state = juce::ValueTree::fromXml(*xml);
     const int version = state.getProperty("version", 0);
-    if ((version < 2 || version > 7) || !state.getChildWithName("Parameters").isValid())
+    if ((version < 2 || version > 8) || !state.getChildWithName("Parameters").isValid())
         return false;
     // AU hosts may restore on a 512 KiB worker. These workspaces together exceed
     // that entire stack before the nested state readers have even been called.
@@ -330,6 +384,17 @@ bool Processor::restore(const void* data, int size) {
         const auto a = state.getChildWithName("Comparison");
         hasA = a.isValid();
         if (hasA && !readClipState(a, restoredComparison))
+            return false;
+    }
+    LayerSet restoredComparisonLayers;
+    for (const auto& child : state) {
+        if (!child.hasType("PhraseLayers"))
+            continue;
+        const int slot = child.getProperty("slot", -1);
+        if (version < 8 || slot < 0 || slot > composer::slotCount || (slot == composer::slotCount && !hasA))
+            return false;
+        auto& destination = slot == composer::slotCount ? restoredComparisonLayers : restored.layers[size_t(slot)];
+        if (destination || !readLayers(child, destination))
             return false;
     }
     if (version >= 4) {
@@ -401,8 +466,11 @@ bool Processor::restore(const void* data, int size) {
         compositionSourceSelected.store(armForm);
         publishMicrotonalLocked();
         comparison = restoredComparison;
+        comparisonLayers = std::move(restoredComparisonLayers);
+        soloLayer.store(-1);
         comparisonAvailable.store(hasA);
         compareRequested.store(false);
+        soloBassSlot.store(-1);
         selected.store(juce::jlimit(0, 11, int(state.getProperty("selected", 0))));
         audibleSlot.store(selected.load());
         arrangementForm = juce::jlimit(0, 3, int(state.getProperty("arrangementForm", 0)));
@@ -469,7 +537,7 @@ juce::Result Processor::saveBank(const juce::File& file, const juce::String& pre
                : juce::Result::fail("Could not save this bank.");
 }
 juce::Result Processor::loadBank(const juce::File& file) {
-    if (file.getSize() > 4 * 1024 * 1024)
+    if (file.getSize() > maxBankBytes)
         return juce::Result::fail("Bank is too large.");
     juce::MemoryBlock data;
     if (!file.loadFileAsData(data) || !restore(data.getData(), int(data.getSize())))
@@ -484,15 +552,85 @@ juce::MidiMessage Processor::midiTempo(bool follow, double localBpm) const {
     // SMF stores microseconds per quarter in three bytes. Playback follows host BPM directly.
     return juce::MidiMessage::tempoMetaEvent(int(std::clamp(60000000.0 / bpm, 1.0, 16777215.0)));
 }
-juce::Result Processor::exportMidi(const juce::File& file) const {
-    const auto clip = displayedClip();
-    return exportClip(clip, file, false, false, &clip);
+Processor::PhraseSnapshot Processor::phraseSnapshot() const {
+    std::lock_guard<std::mutex> lock(documentMutex);
+    const auto slot = selected.load();
+    return {draftActive && draftSlot == slot ? draft : bank[slot], layers[slot]};
+}
+juce::Result Processor::exportMidi(const juce::File& file, bool includeParts) const {
+    const auto snapshot = phraseSnapshot();
+    return exportClip(snapshot.melody, file, false, false, includeParts ? &snapshot.melody : nullptr,
+                      0, snapshot.layers.get());
+}
+juce::Result Processor::exportBassMidi(const juce::File& file) const {
+    return exportPhraseLayer(1, file);
+}
+juce::Result Processor::exportPhraseLayer(int track, const juce::File& file) const {
+    if (track == 0)
+        return exportMidi(file, false);
+    if (track < 1 || track > 3)
+        return juce::Result::fail("Invalid part.");
+    const auto snapshot = phraseSnapshot();
+    const auto& clip = snapshot.melody;
+    const auto* part = snapshot.layers ? &snapshot.layers->clips[track - 1] : nullptr;
+    if ((!part || !part->count) && (track != 1 || !clip.bassMode(int(cached.familyBass->load()))))
+        return juce::Result::fail("This part is empty.");
+    juce::MidiMessageSequence sequence;
+    sequence.addEvent(midiTempo(cached.follow->load() > 0.5f, cached.tempo->load()));
+    sequence.addEvent(juce::MidiMessage::timeSignatureMetaEvent(clip.numerator, clip.denominator));
+    addMusicalMeta(sequence, clip);
+    if (part && part->count)
+        appendLayerNotes(sequence, *part, track - 1, 0, clip.length);
+    else
+        appendRiffBassMidi(sequence, clip, 0, clip.length);
+    sequence.addEvent(juce::MidiMessage::endOfTrack(), clip.length * 960);
+    return writeMidiFile(file, sequence, nullptr);
+}
+void Processor::appendLayerNotes(juce::MidiMessageSequence& sequence, const composer::Clip& part,
+                                 int index, double start, double end) const {
+    const int channel = 15 - index;
+    const int output = microtonalOutput();
+    const int range = output == 2 ? mpeBendRange : int(param("bendRange"));
+    if (output)
+        addRpn([&](const auto& event) { sequence.addEvent(event); }, channel, 0, range);
+    for (int i = 0; i < part.count; ++i) {
+        const auto n = renderedNote(part.notes[i], part, 0, i);
+        const double a = std::max(n.start, start), b = std::min(n.start + n.duration, end);
+        if (b <= a)
+            continue;
+        const double ticks = (a - start) * 960;
+        if (output)
+            sequence.addEvent(juce::MidiMessage::pitchWheel(channel, bendPosition(n.cents, range)), ticks);
+        sequence.addEvent(juce::MidiMessage::noteOn(channel, n.pitch, juce::uint8(n.velocity)), ticks);
+        sequence.addEvent(juce::MidiMessage::noteOff(channel, n.pitch), (b - start) * 960);
+    }
+}
+void Processor::appendPhraseMidi(juce::MidiMessageSequence& seq, const composer::Clip& clip, bool rendered,
+                                 bool plain, const composer::Clip* fullPhrase, double start,
+                                 const PhraseLayers* parts) const {
+    int reserved = clip.hasBassArrangement() ? (1 << 15) : 0;
+    for (int i = 0; parts && i < 3; ++i)
+        if (parts->clips[i].count)
+            reserved |= 1 << (15 - i);
+    if (!fullPhrase || !parts || !parts->muted[0])
+        appendClipMidi(seq, clip, rendered, plain, reserved);
+    if (!fullPhrase)
+        return;
+    for (int i = 0; i < 3; ++i) {
+        if (parts && parts->muted[i + 1])
+            continue;
+        if (parts && parts->clips[i].count)
+            appendLayerNotes(seq, parts->clips[i], i, start, start + clip.length);
+        else if (i == 0)
+            appendRiffBassMidi(seq, *fullPhrase, start, start + clip.length);
+    }
 }
 juce::Result Processor::exportChordMidi(const juce::File& file) const {
     return exportClip(chordClipSnapshot(), file, true, true);
 }
 juce::Result Processor::exportMelodyAndChords(const juce::File& file) const {
-    const auto melody = displayedClip();
+    const auto snapshot = phraseSnapshot();
+    const auto& melody = snapshot.melody;
     const auto chords = chordClipSnapshot();
     if (melody.count == 0)
         return juce::Result::fail("This variation is empty.");
@@ -503,9 +641,8 @@ juce::Result Processor::exportMelodyAndChords(const juce::File& file) const {
         sequence.addEvent(midiTempo(cached.follow->load() > 0.5f, cached.tempo->load()));
         sequence.addEvent(juce::MidiMessage::timeSignatureMetaEvent(clip.numerator, clip.denominator));
         addMusicalMeta(sequence, clip);
-        appendClipMidi(sequence, clip, alreadyRendered, plain);
-        if (!alreadyRendered)
-            appendRiffBassMidi(sequence, clip, 0, clip.length);
+        appendPhraseMidi(sequence, clip, alreadyRendered, plain, alreadyRendered ? nullptr : &clip, 0,
+                        alreadyRendered ? nullptr : snapshot.layers.get());
         auto end = juce::MidiMessage::endOfTrack();
         end.setTimeStamp(clip.length * 960);
         sequence.addEvent(end);
@@ -517,7 +654,8 @@ juce::Result Processor::exportMelodyAndChords(const juce::File& file) const {
     return writeMidiFile(file, melodyTrack, &chordTrack);
 }
 juce::Result Processor::exportMidiRange(const juce::File& file, double start, double end) const {
-    const auto source = displayedClip();
+    const auto snapshot = phraseSnapshot();
+    const auto& source = snapshot.melody;
     if (!std::isfinite(start) || !std::isfinite(end) || start < 0 || end <= start || end > source.length)
         return juce::Result::fail("Select a time range inside the phrase before exporting.");
     composer::Clip result = source;
@@ -533,12 +671,12 @@ juce::Result Processor::exportMidiRange(const juce::File& file, double start, do
         n.duration = finish - begin;
         result.notes[result.count++] = n;
     }
-    return exportClip(result, file, true, false, &source, start);
+    return exportClip(result, file, true, false, &source, start, snapshot.layers.get());
 }
 void Processor::appendRiffBassMidi(juce::MidiMessageSequence& seq, const composer::Clip& clip, double start,
                                    double end) const {
-    const int mode = int(cached.familyBass->load());
-    if (!mode || clip.riffKey < 0)
+    const int mode = clip.bassMode(int(cached.familyBass->load()));
+    if (!mode)
         return;
     composer::Settings s;
     {
@@ -556,7 +694,7 @@ void Processor::appendRiffBassMidi(juce::MidiMessageSequence& seq, const compose
     }
 }
 void Processor::appendClipMidi(juce::MidiMessageSequence& sequence, const composer::Clip& clip,
-                               bool alreadyRendered, bool plainMidi) const {
+                               bool alreadyRendered, bool plainMidi, int reservedChannels) const {
     // Microtonal files carry the same setup and bends as live output. Sorted notes let an MPE
     // note take the member channel whose last note ended first. Plain tracks stay on channel 1.
     const int output = plainMidi ? 0 : microtonalOutput();
@@ -570,7 +708,7 @@ void Processor::appendClipMidi(juce::MidiMessageSequence& sequence, const compos
         if (output == 2) {
             channel = 2;
             for (int candidate = 3; candidate <= 16; ++candidate)
-                if ((candidate != 15 || clip.riffKey < 0) &&
+                if (!(reservedChannels & (1 << candidate)) &&
                     channelEnd[size_t(candidate)] < channelEnd[size_t(channel)])
                     channel = candidate;
             channelEnd[size_t(channel)] = n.start + n.duration;
@@ -604,16 +742,14 @@ juce::Result Processor::writeMidiFile(const juce::File& file, const juce::MidiMe
 }
 juce::Result Processor::exportClip(const composer::Clip& clip, const juce::File& file, bool alreadyRendered,
                                    bool plainMidi, const composer::Clip* bassSource,
-                                   double rangeStart) const {
-    if (clip.count == 0)
+                                   double rangeStart, const PhraseLayers* parts) const {
+    if (clip.count == 0 && !parts)
         return juce::Result::fail("This variation is empty.");
     juce::MidiMessageSequence sequence;
     sequence.addEvent(midiTempo(cached.follow->load() > 0.5f, cached.tempo->load()));
     sequence.addEvent(juce::MidiMessage::timeSignatureMetaEvent(clip.numerator, clip.denominator));
     addMusicalMeta(sequence, clip);
-    appendClipMidi(sequence, clip, alreadyRendered, plainMidi);
-    if (bassSource)
-        appendRiffBassMidi(sequence, *bassSource, rangeStart, rangeStart + clip.length);
+    appendPhraseMidi(sequence, clip, alreadyRendered, plainMidi, bassSource, rangeStart, parts);
     auto end = juce::MidiMessage::endOfTrack();
     end.setTimeStamp(clip.length * 960);
     sequence.addEvent(end);

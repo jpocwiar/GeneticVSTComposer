@@ -418,7 +418,7 @@ Clip searchRiffPart(const Clip& theme, const Clip& call, RiffKey key, Settings s
 
 Clip riffBass(const Clip& riff, Settings s, bool roots) {
     Clip bass;
-    if (riff.riffKey < 0 || !riff.count)
+    if (!riff.count)
         return bass;
     useMeter(s, riff);
     bass.length = riff.length;
@@ -442,11 +442,13 @@ Clip riffBass(const Clip& riff, Settings s, bool roots) {
             }
     for (double t = bar; t < riff.length; t += bar)
         attacks.push_back(t);
-    if (roots && riff.groupCount > 1)
+    if (roots && riff.riffKey < 0 && s.groupCount == 0)
+        defaultGrouping(riff.numerator, riff.denominator, s.groups, s.groupCount, s.groupUnit);
+    if (roots && s.groupCount > 1)
         for (double t = 0; t < riff.length; t += bar) {
             double group = t;
-            for (int i = 0; i < riff.groupCount - 1; ++i) {
-                group += riff.groups[i] * 4. / riff.groupUnit;
+            for (int i = 0; i < s.groupCount - 1; ++i) {
+                group += s.groups[i] * 4. / s.groupUnit;
                 if (group < riff.length && group < t + bar)
                     attacks.push_back(group);
             }

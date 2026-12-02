@@ -5,9 +5,13 @@ PIERWSZA FRAZA
 
 2. Kliknij Generate melody bank. Powstanie 12 propozycji. Kliknij kartę wariantu, a potem Play. Przycisk włącza Internal sound i zachowuje tempo projektu. Dwuklik karty lub piano rollu też uruchamia odsłuch. Obok wybierz Soft keys, Sine albo Warm organ; Stop kończy odsłuch.
 
-3. Znalazłeś ciekawy motyw? Capture A zachowa go do porównania. Plus na karcie przypina wariant, aby przetrwał następne generowanie. Evolve selected tworzy rozwinięcia wybranej frazy; Evolution określa preferowaną wielkość zmiany.
+3. Wybierz + Dodaj partię nad wykresem, a następnie Bas, Riff lub Motyw. Algorytm genetyczny szuka partii do aktualnego wariantu i ocenia ją w kontekście istniejących ścieżek. Możesz słuchać frazy podczas generowania. Opcja Prosty bas z prym pozwala od razu zagrać podstawy akordów.
 
-4. Chwyć piano roll i przeciągnij na ścieżkę instrumentu. Zwykły klik nie tworzy nut. Możesz też użyć Export. Plik zawiera aktualnie wyświetlaną frazę lub podgląd, wraz z przetwarzaniem Swing i Gate.
+4. Kliknij nazwę ścieżki, żeby zobaczyć jej nuty. M wycisza daną ścieżkę, S włącza jej odsłuch solo. Kliknij ponownie, żeby wrócić do poprzedniego odsłuchu. Wybierz Nowa wersja basu, riffu lub motywu w panelu generowania, aby ponownie wygenerować wybraną partię, albo włącz Edytuj nuty, aby zmienić nuty wygenerowanej ścieżki ręcznie. Zmiany partii można cofnąć.
+
+5. Przeciągnij wykres wybranej ścieżki na instrument w DAW, aby przenieść tylko tę partię. Wybierz Eksport..., aby zapisać aranżację.
+
+Plus na karcie przypina wariant na czas następnego generowania. Narzędzia frazy pod wykresem otwierają edycję, harmonię i funkcje gry na żywo, w tym porównanie A/B i nagrywanie MIDI. Opcje obok Generuj bank melodii pokazują ustawienia i statystyki wyszukiwania.
 
 Phrase type: Riff ½ bar, Riff 1 bar i Riff 2 bars powtarzają komórkę długości pół taktu, taktu albo dwóch taktów; Motif buduje powracający temat, a Melody rozwija całą frazę. Nowo generowany riff wchodzi na raz. Motyw i melodia mogą zacząć się po pauzie. Velocity nowych nut wynika z metrum: początek taktu i pozostałe mocne części brzmią głośniej niż nuty pomiędzy nimi.
 
@@ -24,7 +28,7 @@ Panel MIDI u góry pokazuje rzeczywiste zdarzenia nutowe; OUT mierzy dźwięk we
 ## 2. Edycja fragmentu
 EDYCJA WYBRANEGO FRAGMENTU
 
-Przeciągnij po górnej linijce z numerami taktów, aby wybrać zakres czasu. Zielony pasek pokazuje zaznaczenie. Zakładka Region wyświetla jego początek i koniec w ćwierćnutach. Whole phrase zaznacza całość.
+Przeciągnij po górnej linijce z numerami taktów, aby wybrać zakres czasu. Zielony pasek pokazuje zaznaczenie. Edycja fragmentu w menu Narzędzia frazy wyświetla jego początek i koniec w ćwierćnutach. Whole phrase zaznacza całość.
 
 Zaznaczenie automatycznie wyznacza pętlę odsłuchu. Naciśnij Play: odtwarzane będą tylko nuty zaczynające się w zaznaczeniu; wybrzmiewanie jest ucinane na jego końcu. Zmiana zaznaczenia aktualizuje pętlę. Kliknij dwukrotnie linijkę albo wybierz Cała fraza pod piano rollem, aby wrócić do całości.
 
@@ -170,11 +174,11 @@ W trakcie generacji możesz zmienić wariant, przypiąć frazę do zachowania al
 ## 10. Algorytm genetyczny
 ALGORYTM GENETYCZNY, METRUM I PROGRESJE
 
-Search pokazuje rzeczywistą pracę algorytmu. Quick: 64 osobniki i 40 pokoleń. Balanced: 128 i 100. Deep: 256 i 300. Custom budget pozwala ustawić 16-512 osobników i 1-2000 pokoleń. Crossover to prawdopodobieństwo krzyżowania (domyślnie 90%).
+W widoku Melodia kliknij Opcje obok Generuj bank melodii, aby zobaczyć parametry i statystyki wyszukiwania. Quick: 64 osobniki i 40 pokoleń. Balanced: 128 i 100. Deep: 256 i 300. Custom budget pozwala ustawić 16-512 osobników i 1-2000 pokoleń. Crossover to prawdopodobieństwo krzyżowania (domyślnie 90%).
 
 Każde pokolenie jest oceniane równolegle funkcją fitness. Od 64 osobników wyszukiwanie dzieli się na cztery wyspy; każda wyspa zachowuje jedną elitę bez zmian. Selekcja turniejowa wybiera rodziców. Krzyżowanie wymienia fragmenty fraz, a mutacja rośnie, gdy wyspa przestaje się poprawiać. Blokady, Keep rhythm i Melody on rhythm chronią granice nut; wtedy krzyżowane są wysokości i velocity. W Rhythm only krzyżowane są także fragmenty rytmu, o ile rytm nie jest chroniony. Przypięte warianty mogą wejść do Evolve jako dodatkowi rodzice. Humanize domyślnie wynosi zero. Powyżej zera przesuwa początki i velocity melodii w eksporcie i odsłuchu; zapisana fraza, rolka akordów i eksport akordów pozostają dokładne. Przycisk EN/PL zmienia tylko język tego edytora i zapisuje się lokalnie, nie jako parametr hosta.
 
-Mocne części taktu wynikają z metrum: 6/8 i 12/8 liczą ósemkami z kropką, a 7/8 grupuje 2+2+3. Gotowe progresje przy pentatonice oraz skalach całotonowej, bluesowej i chromatycznej biorą akordy ze skali macierzystej dur albo moll, więc IV w C to F. Wyszukiwanie zostawia dwa rdzenie procesora wolne dla DAW. Slot 1 zawiera zawsze najlepszą frazę wyszukiwania, a bank pomija frazy podobne w ponad 85% do już wybranych; nuty są porównywane według czasu początku. Explain score w zakładce Search pokazuje, ile każdy składnik fitness dodaje wyświetlanej frazie albo jej odejmuje przy bieżących ustawieniach.
+Mocne części taktu wynikają z metrum: 6/8 i 12/8 liczą ósemkami z kropką, a 7/8 grupuje 2+2+3. Gotowe progresje przy pentatonice oraz skalach całotonowej, bluesowej i chromatycznej biorą akordy ze skali macierzystej dur albo moll, więc IV w C to F. Wyszukiwanie zostawia dwa rdzenie procesora wolne dla DAW. Slot 1 zawiera zawsze najlepszą frazę wyszukiwania, a bank pomija frazy podobne w ponad 85% do już wybranych; nuty są porównywane według czasu początku. Przycisk wyjaśniania oceny w opcjach generowania pokazuje, ile każdy składnik fitness dodaje wyświetlanej frazie albo jej odejmuje przy bieżących ustawieniach.
 
 Generation, Evaluations, Crossovers oraz Best/Mean fitness pokazują faktyczne obliczenia. Populacja początkowa także jest oceniana, więc liczba ocen to populacja x (pokolenia + 1). Fitness to wewnętrzna miara zgodności z ustawieniami, nie obiektywna ocena muzyki. Więcej pokoleń nie gwarantuje lepszego pomysłu. Cancel search zachowuje poprzedni bank.
 

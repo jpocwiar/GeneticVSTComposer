@@ -35,6 +35,7 @@ void runUsabilityTests();
 void runChordPluginTests();
 void runChordPanelTests();
 void runPlaybackArchitectureTests();
+void runPhraseLayerPlaybackTests();
 void runRealtimeTests();
 void runMicrotonalLabTests(const juce::File& screenshots = {});
 void runSearchBudgetAudit();
@@ -423,8 +424,10 @@ int main(int argc, char** argv) {
             runBankPresetTests(suiteMode && argc > 2 ? juce::File(argv[2]) : juce::File());
         if (want("midi"))
             runMicrotonalTests();
-        if (want("playback"))
+        if (want("playback")) {
             runPlaybackArchitectureTests();
+            runPhraseLayerPlaybackTests();
+        }
         if (want("realtime"))
             runRealtimeTests();
         if (want("microtonal-lab"))

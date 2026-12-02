@@ -339,8 +339,59 @@ void testLongExportAndPlayback() {
     p->processBlock(audio, events);
     check(!p->isCompositionPlaying(), "panic did not stop composition preview");
 }
+void testPhraseLayerDocument() {
+    auto processor = std::make_unique<Processor>();
+    const auto getTree = [](Processor& p) {
+        juce::MemoryBlock data;
+        p.getStateInformation(data);
+        auto xml = juce::AudioProcessor::getXmlFromBinary(data.getData(), int(data.getSize()));
+        check(xml != nullptr, "session XML is missing");
+        return juce::ValueTree::fromXml(*xml);
+    };
+    check(int(getTree(*processor).getProperty("version")) == 7, "an empty bank requires the new schema");
+    processor->setClip(1, phrase());
+    processor->selectClip(1);
+    auto bass = phrase(4);
+    bass.notes[0].pitch = 41;
+    bass.notes[0].cents = 23;
+    processor->editPhraseLayer(1, bass);
+    processor->setLayerMuted(0, true);
+    processor->captureComparison();
+    const auto arp = phrase(16);
+    processor->editPhraseLayer(3, arp);
+    processor->removePhraseLayer(1);
+    processor->undo();
+    check(samePhrase(bass, processor->phraseLayers().clips[0]), "undo lost an ensemble part");
+    juce::TemporaryFile file(".genetic");
+    check(processor->saveBank(file.getFile(), "layered").wasOk(), "layered bank save failed");
+    auto restored = std::make_unique<Processor>();
+    restored->soloPhraseLayer(2);
+    check(restored->loadBank(file.getFile()).wasOk(), "layered bank restore failed");
+    const auto parts = restored->phraseLayers();
+    check(restored->selectedIndex() == 1 && parts.muted[0] && !parts.muted[1] && !parts.clips[1].count &&
+              restored->soloedPhraseLayer() == -1 && samePhrase(bass, parts.clips[0]) && samePhrase(arp, parts.clips[2]),
+          "project roundtrip lost a companion, mute setting or stored a transient solo");
+    auto tree = getTree(*restored);
+    check(int(tree.getProperty("version")) == 8, "ensemble was saved under the old schema");
+    const auto comparison = tree.getChildWithProperty("slot", composer::slotCount);
+    check(restored->hasComparison() && comparison.isValid() && comparison.getNumChildren() == 1 &&
+              int(comparison.getProperty("muteMask")) == 1 && int(comparison.getChild(0).getProperty("track")) == 1,
+          "captured A did not retain its separate ensemble");
+    auto ensemble = tree.getChildWithProperty("slot", 1);
+    ensemble.appendChild(ensemble.getChild(0).createCopy(), nullptr);
+    tree.setProperty("selected", 2, nullptr);
+    juce::MemoryBlock invalid;
+    juce::AudioProcessor::copyXmlToBinary(*tree.createXml(), invalid);
+    restored->setStateInformation(invalid.getData(), int(invalid.getSize()));
+    check(restored->selectedIndex() == 1 && samePhrase(arp, restored->phraseLayers().clips[2]),
+          "malformed ensemble partially replaced the project");
+    restored->selectClip(0);
+    check(!restored->phraseLayers().clips[0].count && !restored->phraseLayers().muted[0],
+          "restoring one variation affected another");
+}
 } // namespace
 void runCompositionWorkflowTests() {
+    testPhraseLayerDocument();
     testRiffFamily();
     testDocument();
     testLongExportAndPlayback();
