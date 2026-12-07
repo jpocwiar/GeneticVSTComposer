@@ -6,6 +6,7 @@
 #include "EditorFormat.h"
 #include "InterfaceText.h"
 #include "MicrotonalComposerPanel.h"
+#include "TheoryModule.h"
 #include <cmath>
 using namespace palette;
 namespace {
@@ -22,9 +23,10 @@ VariationButton::VariationButton(int i) : juce::Button("Variation " + juce::Stri
                " triggers this variation.");
 }
 void VariationButton::setClip(const composer::Clip& c, bool active, bool showMicrotones) {
-    clip = c;
+    clip = soundingRows(c);
+    system = systemName(c);
     selected = active;
-    microtonal = showMicrotones;
+    microtonal = showMicrotones || !system.isEmpty();
     setTitle(c.riffKey >= 0 ? noteName(48 + slot) + " " + interfaceText(composer::riffKeyName(c.riffKey), interfaceLanguage)
                             : interfaceText("Variation ", interfaceLanguage) + juce::String(slot + 1));
     pin.setButtonText(c.favourite ? "*" : "+");
@@ -101,8 +103,11 @@ void VariationButton::paintButton(juce::Graphics& g, bool, bool down) {
         const char* familyText = clip.family == 0 ? (pl ? "Rozwinięcie" : "Development")
                                  : clip.family == 1 ? (pl ? "Odpowiedź" : "Response")
                                  : clip.family == 2 ? (pl ? "Kontrast" : "Contrast") : nullptr;
-        g.drawFittedText(familyText ? juce::String::fromUTF8(familyText) : noteName(48 + slot), 36, 6,
-                         std::max(20, getWidth() - 70), 18, juce::Justification::centredLeft, 1, .75f);
+        // A phrase in another tuning names its system, so a mixed bank reads at a glance.
+        if (!system.isEmpty())
+            g.setColour(palette::violet);
+        g.drawFittedText(!system.isEmpty() ? system : familyText ? juce::String::fromUTF8(familyText) : noteName(48 + slot),
+                         36, 6, std::max(20, getWidth() - 70), 18, juce::Justification::centredLeft, 1, .75f);
     }
     if (audible || queued) {
         const float x = float(getWidth() - 37);
@@ -269,18 +274,50 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
         "ending.");
     addAndMakeVisible(melodyTab);
     addAndMakeVisible(chordsTab);
-    addAndMakeVisible(microtonalTab);
     addAndMakeVisible(composeTab);
+    addAndMakeVisible(systemSelector);
+    systemSelector.setComponentID("system-selector");
+    systemSelector.addItem("12-TET", 1);
+    for (const auto& choice : theory::microtonalModule().systems())
+        systemSelector.addItem(juce::String(choice.name), 100 + choice.tuning.divisions);
+    systemSelector.addItem("Other tunings...", 2);
+    systemSelector.setSelectedId(1, juce::dontSendNotification);
+    systemSelector.onChange = [this] { chooseSystem(); };
+    addChildComponent(archiveNotice);
+    addChildComponent(archiveSwap);
+    addChildComponent(archiveDelete);
+    archiveNotice.setComponentID("archive-notice");
+    archiveSwap.setComponentID("archive-swap");
+    archiveDelete.setComponentID("archive-delete");
+    archiveNotice.setColour(juce::Label::textColourId, palette::muted);
+    archiveSwap.onClick = [this] {
+        if (auto result = processor.swapArchivedBank(); result.failed())
+            status.setText(tr(result.getErrorMessage()), juce::dontSendNotification);
+        refreshDisplay();
+    };
+    archiveDelete.onClick = [this] {
+        processor.discardArchivedBank();
+        refreshDisplay();
+    };
     composeTab.setComponentID("compose-main-tab");
     composeTab.getProperties().set("segment", true);
     composeTab.onClick = [this] { showCompositionWorkspace(); };
     composeTab.setTooltip("Develop a motif, compare ideas and build independent sections with MIDI context.");
-    microtonalTab.getProperties().set("segment", true);
-    microtonalTab.onClick = [this] { showMicrotonalComposer(); };
     melodyTab.getProperties().set("segment", true);
     chordsTab.getProperties().set("segment", true);
-    melodyTab.onClick = [this] { showMelodyComposer(); };
-    chordsTab.onClick = [this] { showChordComposer(); };
+    // In another system the module's page holds both its melody and its chords.
+    melodyTab.onClick = [this] {
+        if (processor.isMicrotonalMode())
+            showMicrotonalComposer();
+        else
+            showMelodyComposer();
+    };
+    chordsTab.onClick = [this] {
+        if (processor.isMicrotonalMode())
+            showMicrotonalComposer();
+        else
+            showChordComposer();
+    };
     melodyTab.setTooltip("Generate, play and export a melody, riff or motif.");
     chordsTab.setTooltip("Create the harmonic sequence, choose inversions and drag chord MIDI.");
     addAndMakeVisible(harmony);
@@ -878,7 +915,12 @@ void Editor::applyInterfaceLanguage() {
     text(exportFile, "Export...");
     text(melodyTab, "Melody");
     text(chordsTab, "Chords");
-    microtonalTab.setButtonText(processor.interfaceLanguageIndex() == 1 ? "Mikrotonowe" : "Microtonal");
+    systemSelector.changeItemText(2, tr("Other tunings..."));
+    text(archiveSwap, "Swap");
+    text(archiveDelete, "Delete");
+    archiveNotice.setText(tr("This session also has variations from the previous version."), juce::dontSendNotification);
+    archiveSwap.setTooltip(tr("Bring the earlier variations into the bank. The current ones take their place, and Undo reverses it."));
+    archiveDelete.setTooltip(tr("Remove the earlier variations from this session. Undo brings them back."));
     composeTab.setButtonText(processor.interfaceLanguageIndex() == 1 ? "Komponuj" : "Compose");
     for (auto& variant : variants)
         if (variant) variant->setInterfaceLanguage(processor.interfaceLanguageIndex());
@@ -890,7 +932,7 @@ void Editor::applyInterfaceLanguage() {
     text(monitor, "Internal sound");
     text(microEnabled, "Microtones");
     text(openFullTuning, "Compose in EDO or ratios");
-    microtonalTab.setTooltip(tr("Compose melody and chords using scale degrees or exact frequency ratios."));
+    systemSelector.setTooltip(tr("Tuning system for the next generation. Existing phrases keep their own system."));
     text(quantiseSwitch, "Switch at loop");
     text(editNotes, "Edit notes");
     text(motion, "Motion");
@@ -1168,8 +1210,11 @@ void Editor::resized() {
     const int w = int(getWidth() / zoom), h = int(getHeight() / zoom), x = 304, mw = w - x - 20;
     melodyTab.setBounds(276, 23, 82, 32);
     chordsTab.setBounds(363, 23, 82, 32);
-    microtonalTab.setBounds(450, 23, 96, 32);
-    composeTab.setBounds(551, 23, 82, 32);
+    composeTab.setBounds(450, 23, 82, 32);
+    systemSelector.setBounds(537, 24, 110, 30);
+    archiveNotice.setBounds(276, 58, std::max(120, w - 276 - 200), 24);
+    archiveSwap.setBounds(w - 190, 58, 82, 24);
+    archiveDelete.setBounds(w - 102, 58, 82, 24);
     activity.setBounds(20, h - 58, 224, 34);
     preset.setBounds(w - 532, 25, 170, 30);
     undo.setBounds(w - 350, 25, 54, 30);
@@ -1435,6 +1480,45 @@ void Editor::showMicrotonalComposer() {
     resized();
     repaint();
 }
+void Editor::chooseSystem() {
+    const int id = systemSelector.getSelectedId();
+    if (id == 1) {
+        if (microPage)
+            showMelodyComposer();
+        return;
+    }
+    if (id > 100) {
+        // The same change as choosing the EDO on the module's page: a palette of the old tuning goes.
+        const auto current = processor.microtonalTuning();
+        const auto next = pitch::edo(id - 100);
+        if (!pitch::sameTuning(current, next)) {
+            auto settings = processor.microtonalSnapshot().settings;
+            settings.tuning = next;
+            settings.paletteCount = 0;
+            if (auto result = processor.setMicrotonalSettings(settings); result.failed()) {
+                status.setText(tr(result.getErrorMessage()), juce::dontSendNotification);
+                updateSystemControls();
+                return;
+            }
+        }
+    }
+    showMicrotonalComposer();
+}
+void Editor::updateSystemControls() {
+    int id = 1;
+    if (microPage) {
+        const auto tuning = processor.microtonalTuning();
+        id = !tuning.rational && systemSelector.indexOfItemId(100 + tuning.divisions) >= 0 ? 100 + tuning.divisions : 2;
+    }
+    if (systemSelector.getSelectedId() != id)
+        systemSelector.setSelectedId(id, juce::dontSendNotification);
+    composeTab.setEnabled(!microPage);
+    composeTab.setTooltip(tr(microPage ? "Available in 12-TET."
+                                       : "Develop a motif, compare ideas and build independent sections with MIDI context."));
+    const bool archived = processor.hasArchivedBank();
+    for (auto* part : std::initializer_list<juce::Component*>{&archiveNotice, &archiveSwap, &archiveDelete})
+        part->setVisible(archived);
+}
 void Editor::showCompositionWorkspace() {
     processor.soloPhraseBass(false);
     chordPage = false;
@@ -1453,17 +1537,18 @@ void Editor::showCompositionWorkspace() {
 }
 void Editor::updateMainPage() {
     for (auto* child : getChildren()) {
-        const bool global = child == &melodyTab || child == &chordsTab || child == &microtonalTab || child == &composeTab ||
+        const bool global = child == &melodyTab || child == &chordsTab || child == &systemSelector || child == &composeTab ||
                             child == &activity || child == &preset || child == &undo || child == &redo ||
                             child == &load || child == &save || child == &help || child == &auditionSound ||
                             child == &monitor || child == &follow || child == &tempo || child == &volume ||
                             child == &panic || child == &motion || child == &interfaceLanguageButton ||
                             child == &interfaceSizeButton || child == &status || child == &auditionReverb;
         if (child == &hostTempoReadout || child == presetDialog.get() || child == chordPanel.get() || child == microPanel.get() || child == compositionPanel.get() || child == guide.get() ||
+            child == &archiveNotice || child == &archiveSwap || child == &archiveDelete ||
             dynamic_cast<juce::ResizableCornerComponent*>(child) != nullptr ||
             dynamic_cast<juce::ResizableBorderComponent*>(child) != nullptr)
             continue;
-        const bool sharedWithMicro = child == &melodyTab || child == &chordsTab || child == &microtonalTab || child == &composeTab ||
+        const bool sharedWithMicro = child == &melodyTab || child == &chordsTab || child == &systemSelector || child == &composeTab ||
                                      child == &activity || child == &preset || child == &load || child == &save ||
                                      child == &help || child == &panic || child == &motion ||
                                      child == &interfaceLanguageButton || child == &interfaceSizeButton || child == &status;
@@ -1477,10 +1562,8 @@ void Editor::updateMainPage() {
         compositionPanel->setVisible(compositionPage);
     composeTab.setColour(juce::TextButton::buttonColourId, compositionPage ? palette::teal : palette::surface);
     composeTab.setColour(juce::TextButton::textColourOffId, compositionPage ? palette::background : palette::muted);
-    microtonalTab.setColour(juce::TextButton::buttonColourId, microPage ? palette::violet : palette::surface);
-    microtonalTab.setColour(juce::TextButton::textColourOffId,
-                            microPage ? palette::background : palette::muted);
-    const bool melodyPage = !chordPage && !microPage && !compositionPage;
+    updateSystemControls();
+    const bool melodyPage = !chordPage && !compositionPage;
     melodyTab.setColour(juce::TextButton::buttonColourId, melodyPage ? palette::teal : palette::surface);
     melodyTab.setColour(juce::TextButton::textColourOffId, melodyPage ? palette::background : palette::muted);
     chordsTab.setColour(juce::TextButton::buttonColourId, chordPage ? palette::teal : palette::surface);
@@ -2035,6 +2118,7 @@ void Editor::refreshDisplay() {
         else
             showMelodyComposer();
     }
+    updateSystemControls();
     if (compositionPage) {
         if (shownLanguage != processor.interfaceLanguageIndex())
             applyInterfaceLanguage();

@@ -22,6 +22,7 @@ class VariationButton : public juce::Button {
     int slot;
     int interfaceLanguage = 0;
     bool selected = false, microtonal = false;
+    juce::String system;
     bool audible = false, queued = false;
     float hoverMix = 0, selectMix = 0, energy = 0;
     double beatPosition = 0;
@@ -83,7 +84,13 @@ class GeneticVSTComposerJUCEAudioProcessorEditor : public juce::AudioProcessorEd
     std::unique_ptr<juce::Component> presetDialog;
     juce::ComboBox root, scale, bars, grid, meter, grouping, mode, phraseType, harmony, quality,
         auditionSound, arrangementForm;
-    juce::TextButton melodyTab{"Melody"}, chordsTab{"Chords"}, microtonalTab{"Microtonal"}, composeTab{"Compose"};
+    juce::TextButton melodyTab{"Melody"}, chordsTab{"Chords"}, composeTab{"Compose"};
+    // The tuning system of the next generation (docs/TUNING_SYSTEMS_PLAN_PL.md, D3). Existing
+    // phrases keep their own system; 12-TET shows the Western pages, any other the module's page.
+    juce::ComboBox systemSelector;
+    // Variations of the other bank of a migrated session: Swap brings them in, Delete drops them.
+    juce::Label archiveNotice;
+    juce::TextButton archiveSwap{"Swap"}, archiveDelete{"Delete"};
     bool chordPage = false, microPage = false, compositionPage = false;
     juce::ToggleButton editNotes{"Edit notes"}, customSearch{"Custom budget"};
     juce::Slider searchPopulation, searchGenerations, crossover;
@@ -177,6 +184,8 @@ class GeneticVSTComposerJUCEAudioProcessorEditor : public juce::AudioProcessorEd
     void saveNamedPreset(const juce::String&, bool overwrite);
     void bankLoaded();
     void applyInterfaceLanguage();
+    void chooseSystem();
+    void updateSystemControls();
     void storeInterfaceLanguage(int language);
     float layoutZoom() const noexcept;
     void showInterfaceSizeMenu();

@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PlaybackHelpers.h"
+#include "TuningState.h"
 #include <cmath>
 
 using Processor = GeneticVSTComposerJUCEAudioProcessor;
@@ -23,6 +24,13 @@ juce::ValueTree clipState(const composer::Clip& c, const char* type) {
         clip.setProperty("groupCount", c.groupCount, nullptr);
         clip.setProperty("groupUnit", c.groupUnit, nullptr);
         clip.setProperty("groups", juce::String(composer::groupingText(c.groups, c.groupCount)), nullptr);
+    }
+    // Standard 12-TET writes nothing, so its sessions stay byte-for-byte as before.
+    if (!c.standardTuning()) {
+        clip.setProperty("baseHz", c.baseHz, nullptr);
+        if (c.polyphonic)
+            clip.setProperty("polyphonic", true, nullptr);
+        clip.addChild(tuningState(c.tuning), -1, nullptr);
     }
     for (int i = 0; i < c.count; ++i) {
         const auto& n = c.notes[i];
@@ -60,7 +68,8 @@ void appendMatchedNotes(const juce::MidiMessageSequence& sequence, double ticksP
     }
 }
 bool readClipState(const juce::ValueTree& child, composer::Clip& c) {
-    if (!child.isValid() || child.getNumChildren() > composer::maxNotes)
+    // One extra child is the clip's PitchSpace.
+    if (!child.isValid() || child.getNumChildren() > composer::maxNotes + 1)
         return false;
     c = {};
     c.length = child.getProperty("length", 16.0);
@@ -80,12 +89,22 @@ bool readClipState(const juce::ValueTree& child, composer::Clip& c) {
         c.groupCount = count;
         c.groupUnit = child.getProperty("groupUnit", c.denominator);
     }
-    for (const auto& note : child)
-        if (note.hasType("Note"))
-            c.notes[c.count++] = {
+    if (const auto space = child.getChildWithName("PitchSpace"); space.isValid()) {
+        if (!readTuning(space, c.tuning))
+            return false;
+        c.baseHz = child.getProperty("baseHz", pitch::midiZeroHz);
+        c.polyphonic = child.getProperty("polyphonic", false);
+    }
+    for (const auto& note : child) {
+        if (!note.hasType("Note"))
+            continue;
+        if (c.count >= composer::maxNotes)
+            return false;
+        c.notes[c.count++] = {
                 double(note.getProperty("start", 0.0)),  double(note.getProperty("duration", 0.25)),
                 int(note.getProperty("pitch", 60)),      int(note.getProperty("velocity", 96)),
                 bool(note.getProperty("locked", false)), int(note.getProperty("cents", 0))};
+    }
     composer::sanitise(c);
     return true;
 }
@@ -131,6 +150,24 @@ bool readLayers(const juce::ValueTree& ensemble, std::shared_ptr<const Processor
             return false;
     }
     result = std::move(layers);
+    return true;
+}
+// A Western document nobody has touched: the initial bank, no chords, no layers. Migrating a session
+// that only ever used the microtonal workspace archives nothing in that case.
+bool sameSystem(const composer::Clip& a, const composer::Clip& b) {
+    return a.baseHz == b.baseHz && pitch::sameTuning(a.tuning, b.tuning);
+}
+bool untouchedWesternDocument(const composer::Bank& bank, const composer::Harmony& harmony,
+                              const composer::Clip& chords, bool hasLayers) {
+    if (harmony.count > 0 || chords.count > 0 || hasLayers)
+        return false;
+    const auto initial = composer::makeInitialBank();
+    for (int i = 0; i < composer::slotCount; ++i) {
+        const auto& c = bank[size_t(i)];
+        if (c.favourite || c.riffKey >= 0 || c.phraseBass >= 0 || c.family >= 0 ||
+            !composer::samePlayback(c, initial[size_t(i)]))
+            return false;
+    }
     return true;
 }
 // Validate saved inversions against the harmonic timeline before changing any live state.
@@ -291,10 +328,13 @@ bool Processor::readCompositionState(const juce::ValueTree& state, CompositionWo
 }
 void Processor::getStateInformation(juce::MemoryBlock& dest) {
     juce::ValueTree state("GeneticComposer");
-    state.setProperty("version", 7, nullptr);
+    // Version 9: one bank whose clips carry their tuning, and the archived bank of a migration.
+    state.setProperty("version", 9, nullptr);
     state.addChild(parameters.copyState(), -1, nullptr);
     {
         std::lock_guard<std::mutex> lock(documentMutex);
+        // A pad pressed on the audio thread is already the selection.
+        applyMicroPadSelectionLocked();
         state.setProperty("presetName", currentBankPreset, nullptr);
         state.addChild(microtonalStateLocked(), -1, nullptr);
         state.addChild(compositionStateLocked(), -1, nullptr);
@@ -323,13 +363,21 @@ void Processor::getStateInformation(juce::MemoryBlock& dest) {
             state.addChild(clipState(grooveReference, "Groove"), -1, nullptr);
         if (comparisonAvailable.load())
             state.addChild(clipState(comparison, "Comparison"), -1, nullptr);
-        bool hasLayers = false;
         for (size_t i = 0; i < layers.size(); ++i)
-            hasLayers |= appendLayers(state, int(i), layers[i]);
+            appendLayers(state, int(i), layers[i]);
         if (comparisonAvailable.load())
-            hasLayers |= appendLayers(state, composer::slotCount, comparisonLayers);
-        if (hasLayers)
-            state.setProperty("version", 8, nullptr);
+            appendLayers(state, composer::slotCount, comparisonLayers);
+        if (archive) {
+            juce::ValueTree archived("ArchivedBank");
+            archived.setProperty("harmony", juce::String(composer::harmonyText(archive->harmony)), nullptr);
+            for (const auto& c : archive->bank)
+                archived.addChild(clipState(c, "Clip"), -1, nullptr);
+            if (archive->chords.count > 0)
+                archived.addChild(clipState(archive->chords, "ChordVoicing"), -1, nullptr);
+            for (size_t i = 0; i < archive->layers.size(); ++i)
+                appendLayers(archived, int(i), archive->layers[i]);
+            state.addChild(archived, -1, nullptr);
+        }
         // Unapplied previews are deliberately excluded from the saved document.
     }
     if (auto xml = state.createXml())
@@ -343,7 +391,7 @@ bool Processor::restore(const void* data, int size) {
         return false;
     const auto state = juce::ValueTree::fromXml(*xml);
     const int version = state.getProperty("version", 0);
-    if ((version < 2 || version > 8) || !state.getChildWithName("Parameters").isValid())
+    if ((version < 2 || version > 9) || !state.getChildWithName("Parameters").isValid())
         return false;
     // AU hosts may restore on a 512 KiB worker. These workspaces together exceed
     // that entire stack before the nested state readers have even been called.
@@ -356,11 +404,14 @@ bool Processor::restore(const void* data, int size) {
     if (hasCompositionRoute && (route < -1 || restored.composition.sections.empty() ||
                                 route >= int(restored.composition.sections.size())))
         return false;
-    auto restoredMicroStorage = std::make_unique<MicrotonalWorkspace>();
+    auto restoredMicroStorage = std::make_unique<MicrotonalModuleState>();
     auto& restoredMicro = *restoredMicroStorage;
+    auto legacyStorage = std::make_unique<LegacyMicrotonalDocument>();
+    auto& legacy = *legacyStorage;
     const auto microState = state.getChildWithName("MicrotonalWorkspace");
     const int microSource = microState.getProperty("playbackSource", 0);
-    if (microSource < 0 || microSource > 2 || !readMicrotonalState(microState, restoredMicro))
+    if (microSource < 0 || microSource > 2 || !readMicrotonalState(microState, restoredMicro, legacy) ||
+        (legacy.present && version >= 9))
         return false;
     int index = 0;
     for (const auto& child : state)
@@ -397,13 +448,18 @@ bool Processor::restore(const void* data, int size) {
         if (destination || !readLayers(child, destination))
             return false;
     }
+    // Chords in 12-TET carry their symbols. Chords in another tuning (version 9) carry none.
+    const auto readChords = [version](const juce::ValueTree& chords, const composer::Harmony& harmony,
+                                      composer::Clip& result) {
+        if (harmony.count > 0)
+            return readClipState(chords, result) && validChordVoicing(harmony, result);
+        if (!chords.isValid())
+            return true;
+        return version >= 9 && readClipState(chords, result) && !result.standardTuning() && result.polyphonic &&
+               result.count > 0;
+    };
     if (version >= 4) {
-        const auto chords = state.getChildWithName("ChordVoicing");
-        if (restored.harmony.count > 0) {
-            if (!readClipState(chords, restored.chords) ||
-                !validChordVoicing(restored.harmony, restored.chords))
-                return false;
-        } else if (chords.isValid())
+        if (!readChords(state.getChildWithName("ChordVoicing"), restored.harmony, restored.chords))
             return false;
     } else if (restored.harmony.count > 0) {
         // Older sessions have chord names but no saved inversions. Reconstruct once, deterministically.
@@ -411,6 +467,59 @@ bool Processor::restore(const void* data, int size) {
         const auto& clip = restored.bank[slot];
         restored.chords = composer::voiceHarmony(restored.harmony, clip.numerator, clip.denominator, {});
     }
+    std::shared_ptr<ArchivedBank> restoredArchive;
+    if (const auto archived = state.getChildWithName("ArchivedBank"); archived.isValid()) {
+        if (version < 9)
+            return false;
+        restoredArchive = std::make_shared<ArchivedBank>();
+        auto& a = *restoredArchive;
+        int count = 0;
+        for (const auto& child : archived)
+            if (child.hasType("Clip") && (count >= composer::slotCount || !readClipState(child, a.bank[size_t(count++)])))
+                return false;
+        std::string error;
+        const auto harmony = archived.getProperty("harmony").toString();
+        if (count != composer::slotCount ||
+            (harmony.isNotEmpty() && !composer::parseHarmony(harmony.toStdString(), a.harmony, error)) ||
+            !readChords(archived.getChildWithName("ChordVoicing"), a.harmony, a.chords))
+            return false;
+        for (const auto& child : archived) {
+            if (!child.hasType("PhraseLayers"))
+                continue;
+            const int slot = child.getProperty("slot", -1);
+            if (slot < 0 || slot >= composer::slotCount || a.layers[size_t(slot)] ||
+                !readLayers(child, a.layers[size_t(slot)]))
+                return false;
+        }
+    }
+    // Sessions from before the single bank had two (D3). The bank of the mode in use when the
+    // session was saved stays; the other is archived unless nothing was ever made in it.
+    int restoredSelected = juce::jlimit(0, 11, int(state.getProperty("selected", 0)));
+    if (legacy.present) {
+        auto other = std::make_shared<ArchivedBank>();
+        if (bool(microState.getProperty("active", false))) {
+            other->bank = restored.bank;
+            other->harmony = restored.harmony;
+            other->chords = restored.chords;
+            other->layers = restored.layers;
+            const bool hasLayers = std::any_of(other->layers.begin(), other->layers.end(),
+                                               [](const auto& set) { return set != nullptr; });
+            if (!untouchedWesternDocument(other->bank, other->harmony, other->chords, hasLayers))
+                restoredArchive = other;
+            restored.bank = legacy.variations;
+            restored.harmony = {};
+            restored.chords = legacy.chords;
+            restored.layers = {};
+            restoredSelected = legacy.selected;
+        } else {
+            other->bank = legacy.variations;
+            other->chords = legacy.chords;
+            if (other->chords.count > 0 ||
+                std::any_of(other->bank.begin(), other->bank.end(), [](const auto& c) { return c.count > 0; }))
+                restoredArchive = other;
+        }
+    }
+    restored.archive = restoredArchive;
     cancelled.store(true);
     panic();
     // A parameter missing from an older session takes its default, not the current value, so
@@ -453,9 +562,9 @@ bool Processor::restore(const void* data, int size) {
         std::lock_guard<std::mutex> lock(documentMutex);
         restoreDocumentLocked(restored);
         currentBankPreset = state.getProperty("presetName").toString().substring(0, 80);
-        microWorkspace = restoredMicro;
-        microUndo.clear();
-        microRedo.clear();
+        microModule = restoredMicro;
+        microModule.chordStats.best =
+            microtonal::evaluateChords(microChordsLocked(), microModule.settings, microModule.chordSettings);
         microPlaybackSource.store(microSource);
         microHostMuted.store(false);
         microtonalMode.store(bool(microState.getProperty("active", false)));
@@ -464,15 +573,15 @@ bool Processor::restore(const void* data, int size) {
             rebuildCompositionScheduleLocked(route, true);
         compositionRequested.store(armForm);
         compositionSourceSelected.store(armForm);
-        publishMicrotonalLocked();
         comparison = restoredComparison;
         comparisonLayers = std::move(restoredComparisonLayers);
         soloLayer.store(-1);
         comparisonAvailable.store(hasA);
         compareRequested.store(false);
         soloBassSlot.store(-1);
-        selected.store(juce::jlimit(0, 11, int(state.getProperty("selected", 0))));
+        selected.store(restoredSelected);
         audibleSlot.store(selected.load());
+        publishMicrotonalLocked();
         arrangementForm = juce::jlimit(0, 3, int(state.getProperty("arrangementForm", 0)));
         groupCount = 0;
         groupUnit = timeSignature().denominator;
@@ -503,6 +612,48 @@ bool Processor::restore(const void* data, int size) {
 }
 void Processor::setStateInformation(const void* data, int size) {
     restore(data, size);
+}
+bool Processor::hasArchivedBank() const {
+    std::lock_guard<std::mutex> lock(documentMutex);
+    return archive != nullptr;
+}
+composer::Bank Processor::archivedBankSnapshot() const {
+    std::lock_guard<std::mutex> lock(documentMutex);
+    return archive ? archive->bank : composer::Bank{};
+}
+juce::Result Processor::swapArchivedBank() {
+    cancelled.store(true);
+    std::lock_guard<std::mutex> lock(documentMutex);
+    if (!archive)
+        return juce::Result::fail("This session has no archived variations.");
+    if (draftActive)
+        return juce::Result::fail("Apply or discard the preview first.");
+    pushHistoryLocked();
+    auto previous = std::make_shared<ArchivedBank>();
+    previous->bank = bank;
+    previous->harmony = customHarmony;
+    previous->chords = chordClip;
+    previous->layers = layers;
+    const auto next = archive;
+    bank = next->bank;
+    customHarmony = next->harmony;
+    chordClip = next->chords;
+    layers = next->layers;
+    customHarmonyEnabled.store(customHarmony.count > 0);
+    if (chordClip.count == 0 && chordPreview.exchange(false))
+        preview.store(false);
+    archive = std::move(previous);
+    publishLocked();
+    assignStatusLocked("The archived variations are in the bank. The previous ones are archived.");
+    return juce::Result::ok();
+}
+void Processor::discardArchivedBank() {
+    std::lock_guard<std::mutex> lock(documentMutex);
+    if (!archive)
+        return;
+    pushHistoryLocked(false);
+    archive.reset();
+    assignStatusLocked("Archived variations removed.");
 }
 juce::String Processor::bankPresetName() const {
     std::lock_guard<std::mutex> lock(documentMutex);
@@ -636,6 +787,8 @@ juce::Result Processor::exportMelodyAndChords(const juce::File& file) const {
         return juce::Result::fail("This variation is empty.");
     if (chords.count == 0)
         return juce::Result::fail("Create a chord sequence before exporting melody and chords.");
+    if (!sameSystem(melody, chords))
+        return juce::Result::fail("The melody and the chords use different tuning systems.");
     auto track = [&](const composer::Clip& clip, bool alreadyRendered, bool plain) {
         juce::MidiMessageSequence sequence;
         sequence.addEvent(midiTempo(cached.follow->load() > 0.5f, cached.tempo->load()));
@@ -697,8 +850,10 @@ void Processor::appendClipMidi(juce::MidiMessageSequence& sequence, const compos
                                bool alreadyRendered, bool plainMidi, int reservedChannels) const {
     // Microtonal files carry the same setup and bends as live output. Sorted notes let an MPE
     // note take the member channel whose last note ended first. Plain tracks stay on channel 1.
-    const int output = plainMidi ? 0 : microtonalOutput();
-    const int range = output == 2 ? mpeBendRange : int(param("bendRange"));
+    // Another tuning always needs bends: one channel at +-2 semitones, or MPE for chords.
+    const bool tuned = !clip.standardTuning();
+    const int output = tuned ? (clip.polyphonic || microMpeOutput.load() ? 2 : 1) : plainMidi ? 0 : microtonalOutput();
+    const int range = output == 2 ? mpeBendRange : tuned ? 2 : int(param("bendRange"));
     microtonalSetup(output, range, [&](const juce::MidiMessage& m) { sequence.addEvent(m); });
     std::array<double, 17> channelEnd;
     channelEnd.fill(-1.0);
@@ -713,15 +868,18 @@ void Processor::appendClipMidi(juce::MidiMessageSequence& sequence, const compos
                     channel = candidate;
             channelEnd[size_t(channel)] = n.start + n.duration;
         }
+        // The sounding pitch as a key and offset: a degree's frequency in other tunings.
+        const auto sounding = tuned ? pitch::midiPitch(pitch::frequency(clip.tuning, clip.baseHz, n.pitch))
+                                    : pitch::MidiPitch{n.pitch, double(n.cents)};
         if (output != 0) {
-            auto bend = juce::MidiMessage::pitchWheel(channel, bendPosition(n.cents, range));
+            auto bend = juce::MidiMessage::pitchWheel(channel, bendPosition(sounding.cents, range));
             bend.setTimeStamp(n.start * 960);
             sequence.addEvent(bend);
         }
-        auto on = juce::MidiMessage::noteOn(channel, n.pitch, juce::uint8(n.velocity));
+        auto on = juce::MidiMessage::noteOn(channel, sounding.key, juce::uint8(n.velocity));
         on.setTimeStamp(n.start * 960);
         sequence.addEvent(on);
-        auto off = juce::MidiMessage::noteOff(channel, n.pitch);
+        auto off = juce::MidiMessage::noteOff(channel, sounding.key);
         off.setTimeStamp((n.start + n.duration) * 960);
         sequence.addEvent(off);
     }
@@ -773,6 +931,17 @@ void Processor::addMusicalMeta(juce::MidiMessageSequence& sequence, const compos
     auto meta = juce::MidiMessage::textMetaEvent(1, text);
     meta.setTimeStamp(0.0);
     sequence.addEvent(meta);
+    if (!clip.standardTuning()) {
+        // The same description as the microtonal workspace's export. Chord names are 12-TET only.
+        auto tuning = juce::MidiMessage::textMetaEvent(
+            1, "MICROTONAL: " +
+                   (clip.tuning.rational ? juce::String(pitch::ratioText(clip.tuning))
+                                         : juce::String(clip.tuning.divisions) + "-EDO") +
+                   " baseHz=" + juce::String(clip.baseHz, 10));
+        tuning.setTimeStamp(0.0);
+        sequence.addEvent(tuning);
+        return;
+    }
     const auto harmony = harmonySnapshot();
     const auto voiced = chordClipSnapshot();
     for (int i = 0; i < harmony.count; ++i) {

@@ -17,7 +17,7 @@ bool same(const microtonal::Clip& a, const microtonal::Clip& b) {
     for (int i = 0; i < a.count; ++i) {
         const auto& x = a.notes[size_t(i)];
         const auto& y = b.notes[size_t(i)];
-        if (x.degree != y.degree || x.start != y.start || x.duration != y.duration ||
+        if (x.pitch != y.pitch || x.start != y.start || x.duration != y.duration ||
             x.velocity != y.velocity || x.locked != y.locked)
             return false;
     }
@@ -49,19 +49,19 @@ void testDegreePalettes() {
         for (const auto& clip : alternatives)
             for (int i = 0; i < clip.count; ++i)
                 check(std::find(s.palette.begin(), s.palette.begin() + s.paletteCount,
-                                clip.notes[size_t(i)].degree % edo) != s.palette.begin() + s.paletteCount,
+                                clip.notes[size_t(i)].pitch % edo) != s.palette.begin() + s.paletteCount,
                       "microtonal melody left the selected degree palette");
         const auto chords = generateChords(s, {}, cancelled);
         check(valid(chords) && chords.count > 0, "palette chord generation failed");
         for (int i = 0; i < chords.count; ++i)
             check(std::find(s.palette.begin(), s.palette.begin() + s.paletteCount,
-                            chords.notes[size_t(i)].degree % edo) != s.palette.begin() + s.paletteCount,
+                            chords.notes[size_t(i)].pitch % edo) != s.palette.begin() + s.paletteCount,
                   "microtonal chords left the selected degree palette");
         auto parent = melody;
-        parent.notes[0].degree = 1;
+        parent.notes[0].pitch = 1;
         parent.notes[0].locked = true;
         const auto evolved = generate(s, &parent, cancelled);
-        check(evolved.notes[0].degree == 1 && evolved.notes[0].locked &&
+        check(evolved.notes[0].pitch == 1 && evolved.notes[0].locked &&
                   evolved.notes[0].start == parent.notes[0].start && evolved.notes[0].duration == parent.notes[0].duration,
               "degree palette overwrote a locked source pitch");
     }
@@ -74,10 +74,10 @@ void testDegreePalettes() {
     const auto rational = generate(ratios, nullptr, cancelled);
     check(valid(rational) && rational.count > 0, "rational degree palette failed");
     for (int i = 0; i < rational.count; ++i)
-        check(rational.notes[size_t(i)].degree % 7 == 0 || rational.notes[size_t(i)].degree % 7 == 2 ||
-                  rational.notes[size_t(i)].degree % 7 == 5, "rational palette rounded to a different degree");
+        check(rational.notes[size_t(i)].pitch % 7 == 0 || rational.notes[size_t(i)].pitch % 7 == 2 ||
+                  rational.notes[size_t(i)].pitch % 7 == 5, "rational palette rounded to a different degree");
     auto transposed = rational;
-    for (int i = 0; i < transposed.count; ++i) transposed.notes[size_t(i)].degree += 7;
+    for (int i = 0; i < transposed.count; ++i) transposed.notes[size_t(i)].pitch += 7;
     check(std::abs(musicalSimilarity(rational, transposed) - 1) < 1e-9,
           "microtonal diversity treats a whole-octave transposition as a new contour");
     check(setDegreePalette(ratios, "", error) && ratios.paletteCount == 0, "clearing the degree palette failed");
@@ -143,7 +143,7 @@ void testPitchGrammars() {
               evaluate(phrase({0, 2, 5, 6}, false), s).harmonicity + 0.15,
           "harmonic grammar ignored the sounding melody ratios");
     const auto voiced = revoiceChords(phrase({0, 4}, true), s, {});
-    check(voiced.count == 2 && voiced.notes[0].degree == 8 && voiced.notes[1].degree == 12,
+    check(voiced.count == 2 && voiced.notes[0].pitch == 8 && voiced.notes[1].pitch == 12,
           "rational revoicing measured register distance in ordinal degrees");
     check(!setGeneratedPalette(s, 5, error) && s.paletteCount == 0,
           "EDO fifth chain silently changed a just-intonation scale");
@@ -236,7 +236,7 @@ void testSharedRhythmAndHarmony() {
         if (riff.notes[size_t(i)].start >= 3.5)
             for (int j = 0; j < riff.count; ++j)
                 if (std::abs(riff.notes[size_t(j)].start - (riff.notes[size_t(i)].start - 3.5)) < 1e-8)
-                    check(riff.notes[size_t(j)].degree == riff.notes[size_t(i)].degree,
+                    check(riff.notes[size_t(j)].pitch == riff.notes[size_t(i)].pitch,
                           "micro riff lost repeated pitch structure");
     riff.notes[0].locked = true;
     s.lockRhythm = true;
@@ -252,7 +252,7 @@ void testSharedRhythmAndHarmony() {
         check(evolved.notes[size_t(i)].start == riff.notes[size_t(i)].start &&
                   evolved.notes[size_t(i)].duration == riff.notes[size_t(i)].duration,
               "Keep rhythm changed timing");
-    check(evolved.notes[0].locked && evolved.notes[0].degree == riff.notes[0].degree &&
+    check(evolved.notes[0].locked && evolved.notes[0].pitch == riff.notes[0].pitch &&
               evolved.notes[0].velocity == riff.notes[0].velocity,
           "locked micro event was changed");
     s.lockRhythm = false;
@@ -263,7 +263,7 @@ void testSharedRhythmAndHarmony() {
     s.mode = 1;
     auto rhythm = generate(s, nullptr, cancelled);
     for (int i = 0; i < rhythm.count; ++i)
-        check(rhythm.notes[size_t(i)].degree == 0, "rhythm-only generated pitches");
+        check(rhythm.notes[size_t(i)].pitch == 0, "rhythm-only generated pitches");
     s = previous;
     s.phraseType = 2;
     ChordSettings cs;
@@ -285,8 +285,8 @@ void testSharedRhythmAndHarmony() {
                   "chord rhythm ignored grouping");
             for (int a = 0; a < cs.voices; ++a)
                 for (int b = a + 1; b < cs.voices; ++b)
-                    check(chords.notes[size_t(i + a)].degree % edo !=
-                              chords.notes[size_t(i + b)].degree % edo,
+                    check(chords.notes[size_t(i + a)].pitch % edo !=
+                              chords.notes[size_t(i + b)].pitch % edo,
                           "micro chord search collapsed to octave doublings");
         }
         cs.voicing = 1;
@@ -295,8 +295,8 @@ void testSharedRhythmAndHarmony() {
         for (int i = 0; i < chords.count; i += cs.voices) {
             std::array<int, 6> old{}, now{};
             for (int v = 0; v < cs.voices; ++v) {
-                old[size_t(v)] = chords.notes[size_t(i + v)].degree % edo;
-                now[size_t(v)] = voiced.notes[size_t(i + v)].degree % edo;
+                old[size_t(v)] = chords.notes[size_t(i + v)].pitch % edo;
+                now[size_t(v)] = voiced.notes[size_t(i + v)].pitch % edo;
             }
             std::sort(old.begin(), old.end());
             std::sort(now.begin(), now.end());
@@ -356,6 +356,16 @@ void testSharedRhythmAndHarmony() {
 int main() {
     using namespace microtonal;
     try {
+        // Standard 12-TET degrees are MIDI keys: same Hz, and MIDI encoding returns the key unbent.
+        for (int key = 0; key < 128; ++key) {
+            const double hz = pitch::frequency(pitch::standard12(), pitch::midiZeroHz, key);
+            const double expected = 440.0 * std::exp2((key - 69) / 12.0);
+            check(std::abs(hz / expected - 1) < 1e-12, "standard 12-TET degree is not its MIDI key frequency");
+            const auto encoded = pitch::midiPitch(hz);
+            check(encoded.key == key && std::abs(encoded.cents) < 1e-9, "12-TET MIDI encoding is bent");
+        }
+        check(pitch::Tuning{}.divisions == 12 && Settings{}.tuning.divisions == 7 && Clip{}.tuning.divisions == 7,
+              "default tunings changed");
         std::atomic<bool> cancelled{false};
         Settings s;
         s.population = 16;

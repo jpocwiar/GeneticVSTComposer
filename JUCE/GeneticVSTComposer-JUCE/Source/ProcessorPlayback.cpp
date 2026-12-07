@@ -29,6 +29,12 @@ composer::Note Processor::renderedNote(composer::Note n, const composer::Clip& c
     }
     n.start = std::min(n.start, clip.length - 0.001);
     n.duration = std::max(0.001, std::min(swungLength * cached.gate->load(), clip.length - n.start));
+    if (!clip.standardTuning()) {
+        // The pitch stays a degree of the phrase's tuning. startClipNote moves it by steps of that
+        // tuning (D7). Scale fit and the 12-TET inflections are Western tools.
+        n.cents = 0;
+        return n;
+    }
     n.pitch = juce::jlimit(0, 127, n.pitch + transposition);
     // With the tuning off, stored offsets are kept but the output is plain 12-TET.
     const int tuning = tuningIndex();
@@ -229,6 +235,18 @@ void Processor::processBlockBypassed(juce::AudioBuffer<float>& audio, juce::Midi
 }
 void Processor::noteOn(const composer::Note& n, int sourceIndex, int sample, juce::MidiBuffer& midi) {
     noteOnTuned(n, n.cents, sourceIndex, sample, midi);
+}
+void Processor::startClipNote(composer::Note n, const composer::Clip& clip, int steps, int sourceIndex, int sample,
+                              juce::MidiBuffer& midi) {
+    if (clip.standardTuning()) {
+        noteOn(n, sourceIndex, sample, midi);
+        return;
+    }
+    // A degree of another tuning sounds as the nearest key plus a bend; keys 60 and up move it by
+    // steps of the phrase's own tuning (D7).
+    const auto encoded = pitch::midiPitch(pitch::transposedFrequency(clip.tuning, clip.baseHz, n.pitch, steps));
+    n.pitch = encoded.key;
+    noteOnTuned(n, encoded.cents, sourceIndex, sample, midi);
 }
 void Processor::noteOnTuned(const composer::Note& n, double cents, int sourceIndex, int sample,
                             juce::MidiBuffer& midi) {
@@ -638,7 +656,20 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
                          (hostPlaying || previewOn || trigger >= 0 || familyLatch.load());
         const bool requestedChords = wantsChords && previewOn && audioChords.count > 0;
         const bool sourceChanged = requestedChords != audioChordPreview;
-        const int requestedOutput = requestedChords ? 0 : melodyOutput;
+        const bool requestChanged =
+            !requestedChords &&
+            (slot != audioSelection || requestedA != audioCompare || requestedDraft != audioDraftActive);
+        const bool adopt = restart || sourceChanged || run != wasPlaying || audioSelection < 0 ||
+                           (requestChanged && (!quantise || !wasPlaying || loopBoundary));
+        const auto& upcoming = !adopt            ? activeClip
+                               : requestedChords ? audioChords
+                               : requestedA      ? audioComparison
+                               : requestedDraft  ? audioDraft
+                                                 : audioBank[slot];
+        // Another tuning needs bends: one channel for a melody, MPE for chords or when chosen.
+        const int requestedOutput = !upcoming.standardTuning() ? (upcoming.polyphonic || microMpeOutput.load() ? 2 : 1)
+                                    : requestedChords          ? 0
+                                                               : melodyOutput;
         if (requestedOutput != outputMode) {
             // Sounding notes end on the channels on which they began, before resetting bends/MPE.
             allOff(sample, outputMidi);
@@ -647,12 +678,8 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
             outputMode = requestedOutput;
             outputConfigured = false;
         }
-        const bool requestChanged =
-            !requestedChords &&
-            (slot != audioSelection || requestedA != audioCompare || requestedDraft != audioDraftActive);
         const bool boundarySwitch = loopBoundary && requestChanged;
-        if (restart || sourceChanged || run != wasPlaying || audioSelection < 0 ||
-            (requestChanged && (!quantise || !wasPlaying || loopBoundary))) {
+        if (adopt) {
             allOff(sample, outputMidi);
             restartLayer = true;
             audioSelection = slot;
@@ -687,6 +714,8 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
         }
         loopBoundary = false;
         const auto& clip = activeClip;
+        // Phrase layers and the accompaniment are 12-TET material; a phrase in another tuning plays alone.
+        const bool tunedClip = !clip.standardTuning();
         const auto bounds = loopBounds();
         const double loopStart = bounds.first, loopEnd = bounds.second;
         const bool regionLoop = !audioChordPreview && audioRegion.enabled && audioRegion.slot == audioSelection &&
@@ -706,7 +735,7 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
         }
         const auto& layers = (*renderedLayers)[audioCompare ? composer::slotCount : audioSelection];
         int channels = 0;
-        if (!audioChordPreview) {
+        if (!audioChordPreview && !tunedClip) {
             if (clip.hasBassArrangement())
                 channels |= 1 << 15;
             for (int i = 0; i < 3; ++i)
@@ -777,7 +806,7 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
                 if (chaseNotes && n.start < phase)
                     n.duration -= phase - n.start;
                 if (n.duration > 0 && (chaseNotes || n.start >= phase - step * 1.5))
-                    noteOn(n, nextNote, sample, outputMidi);
+                    startClipNote(n, clip, audioChordPreview ? 0 : transpose, nextNote, sample, outputMidi);
                 ++nextNote;
             }
         }
@@ -811,13 +840,14 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
         }
         chaseMelody = false;
         const bool chordOutput = monitor || (chordMidiRequested && outputMode != 2);
-        scheduleChordLayer(run && effectiveSolo < 0 && chordOutput && accompany && !audioChordPreview, restartLayer, accompanimentBeat,
-                           step, sample, outputMidi);
+        scheduleChordLayer(run && effectiveSolo < 0 && chordOutput && accompany && !audioChordPreview && !tunedClip &&
+                               audioChords.standardTuning(),
+                           restartLayer, accompanimentBeat, step, sample, outputMidi);
         double signal =
             (bassVoice.on || bassVoice.gain > .00005) ? .82 * renderVoice(bassVoice, monitor, 0, step) : 0.;
         for (int i = 0; i < 3; ++i) {
             const auto& part = layers.clips[size_t(i)];
-            const bool enabled = run && !audioChordPreview && part.count > 0 && audible(i + 1);
+            const bool enabled = run && !audioChordPreview && !tunedClip && part.count > 0 && audible(i + 1);
             signal += renderLayer(i, part, enabled, sample == 0 && layersChanged[size_t(i)],
                                   loopStart, loopEnd, step, monitor, i == 0 ? 0 : auditionSound, sample, outputMidi);
         }

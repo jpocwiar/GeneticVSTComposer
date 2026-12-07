@@ -49,6 +49,8 @@ void renderCompositionPanelPreviews(const juce::File&);
 void renderMusicalControlPreviews(const juce::File&);
 void renderMusicalExamples(const juce::File&);
 void renderHarmonyExamples(const juce::File&, bool controls);
+void makeGoldenFixtures(const juce::File&);
+int runPluginGolden(const juce::File&, bool write);
 int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI init;
 #if JUCE_WINDOWS
@@ -66,6 +68,19 @@ int main(int argc, char** argv) {
         require(argc == 3, "composition preview rendering requires an output directory");
         renderCompositionPanelPreviews(juce::File(argv[2]));
         return 0;
+    }
+    if (requested == "golden-fixtures" || requested == "golden-plugin") {
+        require(argc >= 3, "golden modes require a directory");
+        try {
+            if (requested == "golden-fixtures") {
+                makeGoldenFixtures(juce::File(argv[2]));
+                return 0;
+            }
+            return runPluginGolden(juce::File(argv[2]), argc > 3 && std::string(argv[3]) == "--write");
+        } catch (const std::exception& e) {
+            std::cerr << "FAILED: " << e.what() << "\n";
+            return 1;
+        }
     }
     if (requested == "render-harmony" || requested == "render-harmony-controls") {
         require(argc == 3, "harmony rendering requires an output directory");
@@ -106,6 +121,39 @@ int main(int argc, char** argv) {
                 "state round trip");
         require(std::abs(restored->parameters.getRawParameterValue("swing")->load() - 0.3f) < 0.001,
                 "parameter restore");
+        {
+            // A clip in another tuning keeps its tuning, base and degrees through the session state.
+            composer::Clip edo, ratios;
+            edo.tuning = pitch::edo(31);
+            edo.baseHz = 220.0;
+            edo.polyphonic = true;
+            edo.count = 2;
+            edo.notes[0] = {0, 1, 31, 90, false};
+            edo.notes[1] = {0, 1, 49, 80, false};
+            std::string error;
+            require(pitch::parseRatios("1/1 9/8 5/4 3/2", ratios.tuning, error), "ratio tuning");
+            ratios.baseHz = 130.8127826503;
+            ratios.count = 1;
+            ratios.notes[0] = {1, 2, 6, 100, true};
+            p->setClip(5, edo);
+            p->setClip(6, ratios);
+            juce::MemoryBlock tuned;
+            p->getStateInformation(tuned);
+            auto reloaded = std::make_unique<Processor>();
+            reloaded->setStateInformation(tuned.getData(), int(tuned.getSize()));
+            const auto bank = reloaded->bankSnapshot();
+            const auto& e = bank[5];
+            const auto& r6 = bank[6];
+            require(pitch::sameTuning(e.tuning, edo.tuning) && e.baseHz == 220.0 && e.polyphonic &&
+                        e.count == 2 && e.notes[1].pitch == 49 && composer::samePlayback(e, edo),
+                    "EDO clip state round trip");
+            require(r6.tuning.rational && pitch::sameTuning(r6.tuning, ratios.tuning) && !r6.polyphonic &&
+                        r6.notes[0].pitch == 6 && r6.notes[0].locked && composer::samePlayback(r6, ratios),
+                    "ratio clip state round trip");
+            require(bank[3].standardTuning() && !composer::samePlayback(e, bank[3]), "12-TET clip keeps its tuning");
+            p->undo();
+            p->undo();
+        }
         p->undo();
         require(!p->bankSnapshot()[3].favourite, "undo");
         p->redo();

@@ -135,7 +135,7 @@ Shift-click or L: toggle a note lock.
 Delete / right-click: delete an unlocked note when Edit notes is on.
 Mouse wheel over the roll: scroll pitches.
 
-Playback shortcuts are suspended while typing text. Save as... stores the complete bank, chords, settings, Microtonal workspace and Compose sections, motif, references and learned preferences as a named preset. Click the current preset name (or Bank presets...) in the top bar to recall saved banks. Ctrl/Cmd+S updates the current preset; Ctrl/Cmd+Shift+S saves another version. Saving under an existing name asks before replacing it. Open... reads existing .genetic files; use Save as... afterwards to add them to the library. The preset menu also offers Export bank file... and Open presets folder. Factory Starting points... change generation settings only. Your DAW project also stores the complete plugin state and preset name. Keep preview commits a temporary draft before saving.
+Playback shortcuts are suspended while typing text. Save as... stores the complete bank, chords, settings, tuning-system settings and Compose sections, motif, references and learned preferences as a named preset. Click the current preset name (or Bank presets...) in the top bar to recall saved banks. Ctrl/Cmd+S updates the current preset; Ctrl/Cmd+Shift+S saves another version. Saving under an existing name asks before replacing it. Open... reads existing .genetic files; use Save as... afterwards to add them to the library. The preset menu also offers Export bank file... and Open presets folder. Factory Starting points... change generation settings only. Your DAW project also stores the complete plugin state and preset name. Keep preview commits a temporary draft before saving.
 
 ## 9. Microtones
 MICROTONES (OPTIONAL)
@@ -154,9 +154,11 @@ Export and dragging the piano roll include the tuning messages. Internal preview
 
 MELODY AND CHORDS IN ANOTHER TUNING
 
-Open Microtonal, or choose Compose in EDO or ratios from Tuning / MIDI. Under Tuning / starting point, choose 19-EDO / seven scale degrees. Scale steps favours melodies moving to neighbouring palette degrees and chords built from alternate degrees. On Chords choose New chords + melody, then Play together. Try 4:5:6:7 and generate another pair to hear how Harmonic series favours voices near the overtones of a common fundamental.
+There is one bank of twelve variations, and each variation keeps the tuning system it was made in. The System menu at the top chooses the system of the next generation only: 12-TET shows the Melody, Chords and Compose pages, and any other tuning shows its own composer page. Existing phrases never change system. Pads name the system of a phrase in another tuning, and the piano roll draws it at its sounding pitch. Play, A/B, loop selection, pads 48-59 and capture work in every system. Keys from 60 move a phrase by steps of its own tuning: key 60 + k is k steps, and in a tuning from ratios the phrase is multiplied by the ratio of step k. Tools that read 12-TET scale degrees, such as Fit chords, Adapt, region edits, Shape, Riff family, bass, layers and Compose, work on 12-TET phrases and say so on a phrase in another tuning. A session from an earlier version may keep its other bank in an archive; the bar under the top row offers Swap and Delete, and Undo reverses either.
 
-You can choose the tuning, degree palette and rules separately. For EDO try five or seven degrees from fifths, or enter increasing degree numbers starting at 0 and choose Use degrees. In 19-EDO the seven-degree preset gives 0 3 6 8 11 14 17. An empty field uses all degrees. The settings apply to the next search. To hear a familiar phrase in the tuning, select a variation on the main Melody page, then choose Copy Melody into slot on Microtonal. The copy retains onsets, lengths, accents and locks. Each pitch moves to the nearest available degree in the chosen register. Undo restores the destination.
+Choose 19-EDO in the System menu, or Compose in EDO or ratios from Tuning / MIDI. Under Tuning / starting point, choose 19-EDO / seven scale degrees. Scale steps favours melodies moving to neighbouring palette degrees and chords built from alternate degrees. On Chords choose New chords + melody, then Play together. Try 4:5:6:7 and generate another pair to hear how Harmonic series favours voices near the overtones of a common fundamental.
+
+You can choose the tuning, degree palette and rules separately. For EDO try five or seven degrees from fifths, or enter increasing degree numbers starting at 0 and choose Use degrees. In 19-EDO the seven-degree preset gives 0 3 6 8 11 14 17. An empty field uses all degrees. The settings apply to the next search. To hear a familiar phrase in the tuning, select a variation on the main Melody page, then choose another tuning in the System menu and Copy Melody into slot. The copy retains onsets, lengths, accents and locks. Each pitch moves to the nearest available degree in the chosen register. Undo restores the destination.
 
 Open Live to see all twelve pads. A progress bar on the playing pad tracks the current loop. Play melody auditions the selected variation. Play chords auditions the shared chord sequence. Choose Play together, then tap another pad to hear that melody over the same chords. The pads are inactive while chords play solo. After stopping the chords, a pad prepares a variation for Play melody or Play together. DAW Play resumes the last source. Switch among Live, Melody and Chords while listening. Click the active transport button to stop. With Follow DAW on, the next DAW start resumes playback.
 
@@ -209,7 +211,7 @@ Length also offers 3, 6, 12 and 16 bars. Chord names add m7b5, dim7, 6, m6, add9
 ## 12. Compose: motifs and sections
 FROM YOUR OWN IDEA TO A COMPOSITION
 
-Compose is the fourth main page. Ideas, Sections and Context / AI work with the conventional Melody bank. The independent Microtonal page retains its own EDO/ratio workspace.
+Compose is the third main page. Ideas, Sections and Context / AI work with 12-TET phrases. In another system the Compose page is unavailable; the phrases of that system stay in the same bank.
 
 IDEAS
 

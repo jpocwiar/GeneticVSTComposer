@@ -5,6 +5,14 @@
 #include <cmath>
 using namespace palette;
 
+composer::Clip PianoRoll::edited() const {
+    if (!tuned)
+        return clip;
+    auto result = tunedSource;
+    for (int i = 0; i < std::min(result.count, clip.count); ++i)
+        result.notes[size_t(i)].locked = clip.notes[size_t(i)].locked;
+    return result;
+}
 PianoRoll::PianoRoll() {
     setWantsKeyboardFocus(true);
     setNoteEditing(false);
@@ -28,10 +36,14 @@ void PianoRoll::setMicrotonal(bool enabled) {
         repaint();
     }
 }
-void PianoRoll::setClip(const composer::Clip& c, bool resetView) {
+void PianoRoll::setClip(const composer::Clip& source, bool resetView) {
     const auto previous = chosen >= 0 && chosen < clip.count ? clip.notes[chosen] : composer::Note{};
     const bool retainSelection = !resetView && chosen >= 0;
-    resetView = resetView || c.seed != clip.seed;
+    resetView = resetView || source.seed != clip.seed || tuned == source.standardTuning();
+    tuned = !source.standardTuning();
+    if (tuned)
+        tunedSource = source;
+    const auto c = soundingRows(source);
     clip = c;
     sourceActivity.fill(0);
     if (resetView) {
@@ -63,7 +75,7 @@ void PianoRoll::setClip(const composer::Clip& c, bool resetView) {
     repaint();
 }
 void PianoRoll::setReference(const composer::Clip& c, bool visible) {
-    reference = c;
+    reference = soundingRows(c);
     showReference = visible;
     repaint();
 }
@@ -116,7 +128,7 @@ juce::Rectangle<float> PianoRoll::noteRect(const composer::Note& n) const {
     auto r = gridArea();
     const float row = r.getHeight() / (high - low + 1);
     // Microtonal notes sit between rows: E half-flat is half a row below E.
-    const float pitch = n.pitch + (microtonal ? n.cents / 100.0f : 0.0f);
+    const float pitch = n.pitch + (microtonal || tuned ? n.cents / 100.0f : 0.0f);
     return {r.getX() + float(n.start / clip.length) * r.getWidth(), r.getY() + (high - pitch) * row + 1,
             std::max(3.0f, float(n.duration / clip.length) * r.getWidth() - 1), std::max(2.0f, row - 2)};
 }
@@ -312,7 +324,7 @@ void PianoRoll::mouseDown(const juce::MouseEvent& e) {
         repaint();
         return;
     }
-    if (!noteEditing || !editable) {
+    if (!noteEditing || !editable || tuned) {
         chosen = -1;
         for (int i = clip.count - 1; i >= 0; --i)
             if (noteRect(clip.notes[i]).expanded(1).contains(e.position)) {
@@ -322,7 +334,7 @@ void PianoRoll::mouseDown(const juce::MouseEvent& e) {
         if (editable && chosen >= 0 && e.mods.isShiftDown() && e.mods.isLeftButtonDown()) {
             clip.notes[chosen].locked = !clip.notes[chosen].locked;
             if (onEdit)
-                onEdit(clip);
+                onEdit(edited());
         } else
             dragArmed = e.mods.isLeftButtonDown() && clip.count > 0;
         repaint();
@@ -357,14 +369,14 @@ void PianoRoll::mouseDown(const juce::MouseEvent& e) {
         if (e.mods.isShiftDown()) {
             clip.notes[chosen].locked = !clip.notes[chosen].locked;
             if (onEdit)
-                onEdit(clip);
+                onEdit(edited());
         } else if (e.mods.isPopupMenu()) {
             if (!clip.notes[chosen].locked) {
                 for (int i = chosen; i < clip.count - 1; ++i)
                     clip.notes[i] = clip.notes[i + 1];
                 --clip.count;
                 if (onEdit)
-                    onEdit(clip);
+                    onEdit(edited());
                 chosen = -1;
             }
         } else {
@@ -396,7 +408,7 @@ void PianoRoll::mouseDrag(const juce::MouseEvent& e) {
         repaint();
         return;
     }
-    if (!editable || !noteEditing)
+    if (!editable || !noteEditing || tuned)
         return;
     if (chosen < 0 || clip.notes[chosen].locked || e.mods.isShiftDown() || e.mods.isPopupMenu())
         return;
@@ -421,7 +433,7 @@ void PianoRoll::mouseDrag(const juce::MouseEvent& e) {
 }
 void PianoRoll::mouseUp(const juce::MouseEvent&) {
     if (changed && onEdit)
-        onEdit(clip);
+        onEdit(edited());
     changed = false;
     selectingTime = changingVelocity = false;
     dragArmed = false;
@@ -452,7 +464,7 @@ bool PianoRoll::keyPressed(const juce::KeyPress& k) {
     auto& n = clip.notes[chosen];
     if (k.getTextCharacter() == 'l' || k.getTextCharacter() == 'L')
         n.locked = !n.locked;
-    else if (!noteEditing)
+    else if (!noteEditing || tuned)
         return false;
     else if (!n.locked && (k.getKeyCode() == juce::KeyPress::deleteKey ||
                            k.getKeyCode() == juce::KeyPress::backspaceKey)) {
@@ -467,7 +479,7 @@ bool PianoRoll::keyPressed(const juce::KeyPress& k) {
     else
         return false;
     if (onEdit)
-        onEdit(clip);
+        onEdit(edited());
     repaint();
     return true;
 }

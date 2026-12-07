@@ -5,22 +5,18 @@
 #include <functional>
 #include <string>
 #include <vector>
+#include "ComposerEngine.h"
+#include "TuningSystem.h"
 
 // An independent pitch domain. A degree is never a MIDI key or a diatonic pitch class.
 namespace microtonal {
-constexpr int maxDegrees = 72, maxEvents = 512, slotCount = 12;
-struct Ratio {
-    int numerator = 1, denominator = 1;
-};
-struct Tuning {
-    // EDO: octave / divisions. Ratios: an ordered, octave-repeating rational scale.
-    bool rational = false;
-    int divisions = 7;
-    std::array<Ratio, maxDegrees> ratios{};
-};
+constexpr int maxDegrees = pitch::maxDegrees, maxEvents = 512, slotCount = 12;
+using pitch::Ratio;
+using pitch::RatioMatch;
+using pitch::Tuning;
 enum class PitchGrammar { ratioAffinity, scaleSteps, harmonicSeries };
 struct Settings {
-    Tuning tuning;
+    Tuning tuning = pitch::edo(7);
     double baseHz = 130.8127826503, beats = 16, tempo = 120;
     double consonance = 0.7, diversity = 0.5, motion = 0.35, density = 0.6, mutation = 0.25;
     int octaves = 2, population = 64, generations = 80;
@@ -41,33 +37,24 @@ struct Settings {
     int paletteCount = 0;
     PitchGrammar grammar = PitchGrammar::ratioAffinity;
 };
-struct Event {
-    double start = 0, duration = 0.5;
-    int degree = 0, velocity = 96;
-    bool locked = false;
+// One clip type for every tuning system: a note's pitch is a degree of the clip's tuning.
+using Event = composer::Note;
+// The shared clip with this workspace's historical defaults: 7-EDO at C3 on an eighth-note grid.
+struct Clip : composer::Clip {
+    Clip() {
+        tuning = pitch::edo(7);
+        baseHz = 130.8127826503;
+        grid = 0.5;
+    }
+    explicit Clip(const composer::Clip& clip) : composer::Clip(clip) {}
 };
-struct Clip {
-    Tuning tuning;
-    double baseHz = 130.8127826503, length = 16;
-    int count = 0;
-    uint32_t seed = 0;
-    std::array<Event, maxEvents> notes{};
-    int numerator = 4, denominator = 4;
-    double grid = 0.5;
-    std::array<int, 16> groups{};
-    int groupCount = 0, groupUnit = 4;
-    bool polyphonic = false, favourite = false;
-};
+static_assert(maxEvents == composer::maxNotes, "microtonal clips share the conventional note capacity");
 using Bank = std::array<Clip, slotCount>;
 struct ChordSettings {
     // 0 follows melody length; otherwise a separate number of bars.
     int bars = 0, rhythm = 0, rhythmShape = 0, voices = 3, voicing = 0;
     double originality = 0.5, colour = 0.45, brightness = 0.5;
     bool resolve = true;
-};
-struct RatioMatch {
-    Ratio ratio;
-    double errorCents = 0, simplicity = 0, affinity = 0;
 };
 struct Score {
     double total = 0, harmonicity = 0, variety = 0, movement = 0, closure = 0;
@@ -80,7 +67,7 @@ struct Stats {
     double initialBest = 0;
     Score best;
 };
-bool valid(const Tuning&);
+using pitch::valid;
 bool valid(const Settings&);
 bool valid(const Clip&);
 bool valid(const ChordSettings&);
@@ -91,13 +78,12 @@ bool setDegreePalette(Settings&, const std::string&, std::string& error);
 bool setGeneratedPalette(Settings&, int tones, std::string& error);
 std::string degreePaletteText(const Settings&);
 double musicalSimilarity(const Clip&, const Clip&);
-bool sameTuning(const Tuning&, const Tuning&);
-bool parseRatios(const std::string&, Tuning&, std::string& error);
-std::string ratioText(const Tuning&);
-double cents(const Tuning&, int degree);
+using pitch::sameTuning;
+using pitch::parseRatios;
+using pitch::ratioText;
+using pitch::cents;
 double frequency(const Clip&, int degree);
-// Octave-equivalent low-integer approximation; the EDO pitch itself is never retuned.
-RatioMatch approximateRatio(double intervalCents);
+using pitch::approximateRatio;
 Score evaluate(const Clip&, const Settings&, const Clip* harmony = nullptr);
 Clip generate(const Settings&, const Clip* parent, const std::atomic<bool>& cancelled,
               const std::function<void(const Stats&)>& progress = {},

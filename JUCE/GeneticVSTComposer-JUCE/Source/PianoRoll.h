@@ -33,6 +33,11 @@ class PianoRoll : public juce::Component, public juce::SettableTooltipClient {
   private:
     composer::Clip clip;
     composer::Clip reference;
+    // A phrase in another tuning is drawn at its sounding pitch: a key row plus cents. Its degrees
+    // stay in tunedSource, and only lock changes go back, so a key can never replace a degree.
+    composer::Clip tunedSource;
+    bool tuned = false;
+    composer::Clip edited() const;
     composer::Harmony harmony;
     int low = 48, high = 79, chosen = -1;
     double playhead = -1;

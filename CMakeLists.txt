@@ -9,12 +9,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(CTest)
 set(SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/JUCE/GeneticVSTComposer-JUCE/Source")
 add_library(composer_engine STATIC "${SOURCE_DIR}/ComposerEngine.cpp"
+    "${SOURCE_DIR}/TuningSystem.cpp" "${SOURCE_DIR}/TuningSystem.h"
     "${SOURCE_DIR}/ChordGenerator.cpp" "${SOURCE_DIR}/ChordGenerator.h"
     "${SOURCE_DIR}/MelodyAdaptation.cpp"
     "${SOURCE_DIR}/RiffFamily.cpp"
     "${SOURCE_DIR}/PhraseShaping.cpp"
     "${SOURCE_DIR}/CompositionTools.cpp" "${SOURCE_DIR}/CompositionTools.h"
     "${SOURCE_DIR}/MicrotonalEngine.cpp" "${SOURCE_DIR}/MicrotonalEngine.h"
+    "${SOURCE_DIR}/TheoryModule.cpp" "${SOURCE_DIR}/TheoryModule.h"
+    "${SOURCE_DIR}/WesternModule.cpp" "${SOURCE_DIR}/MicrotonalModule.cpp"
     "${SOURCE_DIR}/HarmonicSearch.h" "${SOURCE_DIR}/HarmonyModelData.h")
 target_include_directories(composer_engine PUBLIC "${SOURCE_DIR}")
 set_target_properties(composer_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -24,6 +27,14 @@ if(BUILD_TESTING)
     add_executable(microtonal_engine_tests tests/MicrotonalEngineTests.cpp)
     target_link_libraries(microtonal_engine_tests PRIVATE composer_engine)
     add_test(NAME microtonal_engine COMMAND microtonal_engine_tests)
+    # Bit-identical engine fingerprints, one reference file per toolchain (see the test header).
+    add_executable(golden_tests tests/GoldenTests.cpp)
+    target_link_libraries(golden_tests PRIVATE composer_engine)
+    add_test(NAME golden COMMAND golden_tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/golden")
+    set_tests_properties(golden PROPERTIES SKIP_RETURN_CODE 77)
+    add_executable(theory_module_tests tests/TheoryModuleTests.cpp)
+    target_link_libraries(theory_module_tests PRIVATE composer_engine)
+    add_test(NAME theory_modules COMMAND theory_module_tests)
     add_executable(engine_tests tests/EngineTests.cpp tests/SearchTests.cpp tests/ChordGeneratorTests.cpp
         tests/MusicalArchitectureTests.cpp tests/MelodyAdaptationTests.cpp tests/FuzzTests.cpp
         tests/CompositionEngineTests.cpp)
@@ -32,6 +43,9 @@ if(BUILD_TESTING)
     # 8 MB macOS default instead of the 1 MB Windows one.
     if(MSVC)
         target_link_options(engine_tests PRIVATE /STACK:8388608)
+        target_link_options(microtonal_engine_tests PRIVATE /STACK:8388608)
+        target_link_options(golden_tests PRIVATE /STACK:8388608)
+        target_link_options(theory_module_tests PRIVATE /STACK:8388608)
     endif()
     add_test(NAME engine COMMAND engine_tests engine)
     add_test(NAME harmony COMMAND engine_tests harmony)
@@ -90,7 +104,7 @@ juce_add_binary_data(GeneticComposerResources SOURCES
 target_sources(GeneticComposer PRIVATE
     "${SOURCE_DIR}/PluginProcessor.cpp" "${SOURCE_DIR}/PluginProcessor.h"
     "${SOURCE_DIR}/ProcessorPlayback.cpp" "${SOURCE_DIR}/ProcessorState.cpp"
-    "${SOURCE_DIR}/BankPresetLibrary.h"
+    "${SOURCE_DIR}/BankPresetLibrary.h" "${SOURCE_DIR}/TuningState.h"
     "${SOURCE_DIR}/ProcessorMicrotonal.cpp"
     "${SOURCE_DIR}/ProcessorPhraseLayers.cpp" "${SOURCE_DIR}/ProcessorComposition.cpp" "${SOURCE_DIR}/CompositionPlayback.cpp"
     "${SOURCE_DIR}/CompositionPanel.cpp" "${SOURCE_DIR}/CompositionPanel.h"
@@ -132,7 +146,7 @@ if(BUILD_TESTING)
         tests/MicrotonalTests.cpp tests/UsabilityTests.cpp tests/ChordPluginTests.cpp tests/ChordPanelTests.cpp tests/PlaybackArchitectureTests.cpp tests/PhraseLayerPlaybackTests.cpp tests/RenderMusicalExamples.cpp
         tests/RealtimeTests.cpp tests/AllocationGuard.cpp tests/ProcessorRegressionTests.cpp
         tests/CompositionPanelTests.cpp tests/CompositionWorkflowTests.cpp tests/CompositionPlaybackTests.cpp
-        tests/AiMidiProviderTests.cpp)
+        tests/AiMidiProviderTests.cpp tests/PluginGoldenTests.cpp)
     target_link_libraries(plugin_tests PRIVATE GeneticComposer GeneticComposerResources juce::juce_audio_utils)
     if(MSVC)
         target_link_options(plugin_tests PRIVATE /STACK:8388608)
@@ -155,4 +169,6 @@ if(BUILD_TESTING)
     add_test(NAME microtonal_lab COMMAND plugin_tests microtonal-lab)
     add_test(NAME composition_workflow COMMAND plugin_tests composition-workflow)
     add_test(NAME composition_playback COMMAND plugin_tests composition-playback)
+    add_test(NAME golden_plugin COMMAND plugin_tests golden-plugin "${CMAKE_CURRENT_SOURCE_DIR}/tests/golden")
+    set_tests_properties(golden_plugin PROPERTIES SKIP_RETURN_CODE 77)
 endif()

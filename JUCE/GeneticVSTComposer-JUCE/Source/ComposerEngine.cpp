@@ -16,7 +16,8 @@
 
 namespace composer {
 bool samePlayback(const Clip& a, const Clip& b) {
-    if (a.length != b.length || a.grid != b.grid || a.count != b.count || a.riffKey != b.riffKey)
+    if (a.length != b.length || a.grid != b.grid || a.count != b.count || a.riffKey != b.riffKey ||
+        a.baseHz != b.baseHz || !pitch::sameTuning(a.tuning, b.tuning))
         return false;
     for (int i = 0; i < a.count; ++i) {
         const auto& x = a.notes[i];
@@ -461,6 +462,19 @@ void sanitise(Clip& clip) {
     for (int i = 0; i < clip.groupCount; ++i)
         clip.groups[size_t(i)] = std::clamp(clip.groups[size_t(i)], 1, 32);
     clip.count = std::clamp(clip.count, 0, maxNotes);
+    // A clip that cannot name its tuning falls back to standard 12-TET.
+    if (!clip.standardTuning()) {
+        if (!pitch::valid(clip.tuning) || !std::isfinite(clip.baseHz)) {
+            clip.tuning = pitch::standard12();
+            clip.baseHz = pitch::midiZeroHz;
+        } else {
+            clip.baseHz = std::clamp(clip.baseHz, pitch::minBaseHz, pitch::maxBaseHz);
+        }
+    }
+    // Standard 12-TET pitches are MIDI keys. Other tunings keep degrees from the base up to MIDI 127's
+    // frequency and carry no passing-tone cents: their microtones are degrees of the tuning itself.
+    const bool standard = clip.standardTuning();
+    const int top = standard ? 127 : std::max(0, pitch::highestDegree(clip.tuning, clip.baseHz));
     int count = 0;
     for (int i = 0; i < clip.count; ++i) {
         auto n = clip.notes[i];
@@ -468,6 +482,13 @@ void sanitise(Clip& clip) {
             n.start >= clip.length || n.duration <= 0.0)
             continue;
         n.duration = std::min(n.duration, clip.length - n.start);
+        if (!standard) {
+            n.pitch = std::clamp(n.pitch, 0, top);
+            n.cents = 0;
+            n.velocity = std::clamp(n.velocity, 1, 127);
+            clip.notes[count++] = n;
+            continue;
+        }
         n.pitch = std::clamp(n.pitch, 0, 127);
         // Larger offsets move to the nearer key, keeping the sounding pitch where possible.
         n.cents = std::clamp(n.cents, -1200, 1200);
@@ -1044,7 +1065,8 @@ Clip combineParts(const Clip& rhythmSource, const Clip& pitchSource, const Clip&
 }
 double similarity(const Clip& a, const Clip& b) {
     const int countA = std::clamp(a.count, 0, maxNotes), countB = std::clamp(b.count, 0, maxNotes);
-    if (countA == 0 || countB == 0)
+    // Equal pitch numbers in different tunings are different notes.
+    if (countA == 0 || countB == 0 || a.baseHz != b.baseHz || !pitch::sameTuning(a.tuning, b.tuning))
         return 0.0;
     // Walk both onset lists together. Each note of b can match once, so simultaneous
     // notes of imported polyphony are not counted twice.

@@ -348,7 +348,7 @@ void testPhraseLayerDocument() {
         check(xml != nullptr, "session XML is missing");
         return juce::ValueTree::fromXml(*xml);
     };
-    check(int(getTree(*processor).getProperty("version")) == 7, "an empty bank requires the new schema");
+    check(int(getTree(*processor).getProperty("version")) == 9, "a session must use the single-bank schema");
     processor->setClip(1, phrase());
     processor->selectClip(1);
     auto bass = phrase(4);
@@ -372,7 +372,7 @@ void testPhraseLayerDocument() {
               restored->soloedPhraseLayer() == -1 && samePhrase(bass, parts.clips[0]) && samePhrase(arp, parts.clips[2]),
           "project roundtrip lost a companion, mute setting or stored a transient solo");
     auto tree = getTree(*restored);
-    check(int(tree.getProperty("version")) == 8, "ensemble was saved under the old schema");
+    check(int(tree.getProperty("version")) == 9, "ensemble was saved under an old schema");
     const auto comparison = tree.getChildWithProperty("slot", composer::slotCount);
     check(restored->hasComparison() && comparison.isValid() && comparison.getNumChildren() == 1 &&
               int(comparison.getProperty("muteMask")) == 1 && int(comparison.getChild(0).getProperty("track")) == 1,

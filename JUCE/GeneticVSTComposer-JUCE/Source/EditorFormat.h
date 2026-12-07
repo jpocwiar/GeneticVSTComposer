@@ -17,6 +17,24 @@ inline juce::Point<int> fittedEditorSize(juce::Rectangle<int> displayArea, float
     const float scale = juce::jlimit(0.7f, maximumZoom, fit);
     return {std::max(870, juce::roundToInt(1180 * scale)), std::max(630, juce::roundToInt(900 * scale))};
 }
+// A phrase in another tuning drawn on key rows: each degree becomes its sounding key plus cents.
+inline composer::Clip soundingRows(composer::Clip c) {
+    if (c.standardTuning())
+        return c;
+    for (int i = 0; i < c.count; ++i) {
+        auto& n = c.notes[size_t(i)];
+        const auto encoded = pitch::midiPitch(pitch::frequency(c.tuning, c.baseHz, n.pitch));
+        n.pitch = encoded.key;
+        n.cents = int(std::lround(encoded.cents));
+    }
+    return c;
+}
+// The short name of a phrase's tuning system, empty for 12-TET.
+inline juce::String systemName(const composer::Clip& c) {
+    if (c.standardTuning())
+        return {};
+    return c.tuning.rational ? juce::String(c.tuning.divisions) + "/oct" : juce::String(c.tuning.divisions) + "-EDO";
+}
 inline juce::String noteName(int pitch) {
     return juce::MidiMessage::getMidiNoteName(pitch, true, true, 4);
 }

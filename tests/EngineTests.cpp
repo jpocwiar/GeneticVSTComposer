@@ -593,6 +593,30 @@ int main(int argc, char** argv) {
         sanitise(dirty);
         require(dirty.count == 1 && dirty.notes[0].pitch == 127 && dirty.notes[0].velocity == 1,
                 "input validation");
+        // Other tunings keep degrees from the base up to MIDI 127's frequency, without cents.
+        require(pitch::highestDegree(pitch::standard12(), pitch::midiZeroHz) == 127, "12-TET top degree");
+        Clip edo31;
+        edo31.tuning = pitch::edo(31);
+        edo31.baseHz = 130.8127826503;
+        edo31.count = 3;
+        edo31.notes[0] = {0, 1, 200, 90, false, 30};
+        edo31.notes[1] = {1, 1, -4, 90, false};
+        edo31.notes[2] = {2, 1, 9999, 90, false};
+        sanitise(edo31);
+        const int top31 = pitch::highestDegree(edo31.tuning, edo31.baseHz);
+        const double midiTop = 440.0 * std::exp2(58.0 / 12.0);
+        require(!edo31.standardTuning() && edo31.count == 3 && edo31.notes[0].pitch == 200 &&
+                    edo31.notes[0].cents == 0 && edo31.notes[1].pitch == 0 && edo31.notes[2].pitch == top31 &&
+                    pitch::frequency(edo31.tuning, edo31.baseHz, top31) <= midiTop + 1e-6 &&
+                    pitch::frequency(edo31.tuning, edo31.baseHz, top31 + 1) > midiTop,
+                "tuning-aware validation");
+        Clip broken;
+        broken.tuning.divisions = 500;
+        broken.baseHz = 300;
+        broken.count = 1;
+        broken.notes[0] = {0, 1, 140, 90, false};
+        sanitise(broken);
+        require(broken.standardTuning() && broken.notes[0].pitch == 127, "invalid tuning falls back to 12-TET");
         testRegionTransforms();
         testGrooveAndCombine();
         testMicrotonal();

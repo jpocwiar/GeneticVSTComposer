@@ -121,6 +121,8 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     juce::Result generateAiIdeas();
     juce::String aiAvailability() const;
     void setAiPythonExecutable(const juce::File&);
+    // The microtonal module's view of the one document: its settings, the shared bank and selection,
+    // and the chord sequence when it is in another tuning than 12-TET.
     struct MicrotonalWorkspace {
         microtonal::Settings settings;
         microtonal::Clip clip;
@@ -132,13 +134,19 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
         microtonal::Stats chordStats;
     };
     MicrotonalWorkspace microtonalSnapshot() const;
+    // Sessions from before the single bank kept a second bank. It stays here until the user swaps
+    // it in or discards it (docs/TUNING_SYSTEMS_PLAN_PL.md, D3).
+    bool hasArchivedBank() const;
+    composer::Bank archivedBankSnapshot() const;
+    juce::Result swapArchivedBank();
+    void discardArchivedBank();
     microtonal::Stats microtonalSearchStats(bool chords) const;
     juce::Result copyMelodyToMicrotonal();
     juce::Result setMicrotonalSettings(const microtonal::Settings&);
     template <typename T>
     juce::Result setMicrotonalSetting(T microtonal::Settings::* field, T value) {
         std::lock_guard<std::mutex> lock(documentMutex);
-        auto next = microWorkspace.settings;
+        auto next = microModule.settings;
         next.*field = value;
         return setMicrotonalSettingsLocked(next);
     }
@@ -164,6 +172,11 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     void setMicrotonalClip(microtonal::Clip);
     void setMicrotonalMode(bool);
     bool isMicrotonalMode() const { return microtonalMode.load(); }
+    // The tuning the microtonal module composes in next; cheap enough for the editor's timer.
+    pitch::Tuning microtonalTuning() const {
+        std::lock_guard<std::mutex> lock(documentMutex);
+        return microModule.settings.tuning;
+    }
     int microtonalPlaybackSource() const { return microPlaybackSource.load(); }
     void startMicrotonalAudition(int source = 0);
     void stopMicrotonalAudition();
@@ -366,7 +379,23 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     void publishMicrotonalLocked(bool searchInputsChanged = true, bool padClipsChanged = true);
     juce::Result setMicrotonalSettingsLocked(const microtonal::Settings&);
     juce::ValueTree microtonalStateLocked() const;
-    static bool readMicrotonalState(const juce::ValueTree&, MicrotonalWorkspace&);
+    // Bank and chords of a session written before the single bank (MicrotonalWorkspace v1/v2).
+    struct LegacyMicrotonalDocument {
+        bool present = false;
+        int selected = 0;
+        composer::Bank variations;
+        composer::Clip chords;
+    };
+    struct MicrotonalModuleState {
+        microtonal::Settings settings;
+        microtonal::ChordSettings chordSettings;
+        microtonal::Stats stats, chordStats;
+    };
+    static bool readMicrotonalState(const juce::ValueTree&, MicrotonalModuleState&, LegacyMicrotonalDocument&);
+    // The selected phrase and the chords as the microtonal engine sees them.
+    microtonal::Clip microMelodyLocked(int slot = -1) const;
+    microtonal::Clip microChordsLocked() const;
+    void refreshMicrotonalScoresLocked();
     struct HostTransport {
         bool available = false, playing = false, hasPpq = false;
         double bpm = 0, ppq = 0, barAlignedPpq = 0;
@@ -375,10 +404,11 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     std::atomic<bool> hostHadTransport{false};
     void processMicrotonalBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&, const HostTransport&);
     void beginMicrotonalSearch(bool evolve, int action);
-    void pushMicrotonalHistoryLocked();
     microtonal::Clip microtonalPlaybackClipLocked(int source, const microtonal::Clip* variation = nullptr,
                                                   std::string* error = nullptr) const;
     void assignStatusLocked(const juce::String&);
+    // Western-only tools refuse a phrase in another tuning system instead of misreading its degrees.
+    static constexpr const char* otherTuningMessage = "Available in 12-TET. This phrase uses another tuning system.";
     composer::Settings settings() const;
     std::shared_ptr<const composer::CreativeContext> creativeContextLocked() const;
     juce::ValueTree compositionStateLocked() const;
@@ -445,7 +475,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     bool audioCompositionMode = false;
     double compositionPhase = 0;
     int nextCompositionNote = 0, nextCompositionChord = 0;
-    MicrotonalWorkspace microWorkspace;
+    MicrotonalModuleState microModule;
     std::atomic<bool> microtonalMode{false};
     std::atomic<bool> microSearchActive{false};
     std::atomic<bool> microEvolveRequested{false};
@@ -471,13 +501,16 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     std::atomic<int> heardMicroSlot{-1}, queuedMicroSlot{-1};
     std::atomic<float> microLoopProgress{0};
     std::atomic<int> microPlaybackSource{0};
-    std::deque<MicrotonalWorkspace> microUndo, microRedo;
+    // The pad choice last published or applied; a different value is a pad the audio thread pressed.
+    uint64_t appliedMicroPadChoice = 0;
     uint64_t pendingMicroRevision = 0, audioMicroRevision = 0;
     bool audioMicrotonalMode = false;
     double microPhase = 0, microElapsed = 0, microExpectedPpq = 0;
     int nextMicroNote = 0;
     bool microWasRunning = false, microWasHostPlaying = false, microHadHostPpq = false;
     std::atomic<bool> microHostMuted{false};
+    // MPE choice for phrases in other tunings, readable by exports that never take the document lock.
+    std::atomic<bool> microMpeOutput{false};
     composer::Bank bank;
     composer::Harmony customHarmony;
     composer::Clip grooveReference, comparison, draft, chordClip;
@@ -486,6 +519,13 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     juce::String draftLabel;
     using LayerSet = std::shared_ptr<const PhraseLayers>;
     using LayerBank = std::array<LayerSet, composer::slotCount>;
+    struct ArchivedBank {
+        composer::Bank bank;
+        composer::Harmony harmony;
+        composer::Clip chords;
+        LayerBank layers{};
+    };
+    std::shared_ptr<const ArchivedBank> archive;
     LayerBank layers{};
     LayerSet comparisonLayers;
     std::array<LayerSet, composer::slotCount + 1> pendingLayers{};
@@ -504,6 +544,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
         composer::Clip chords;
         CompositionWorkspace composition;
         LayerBank layers{};
+        std::shared_ptr<const ArchivedBank> archive;
     };
     Document documentLocked() const;
     void restoreDocumentLocked(const Document&);
@@ -656,6 +697,8 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     void allOff(int sample, juce::MidiBuffer&);
     void releaseVoice(int pitch, int sample, juce::MidiBuffer&);
     void noteOn(const composer::Note&, int sourceIndex, int sample, juce::MidiBuffer&);
+    void startClipNote(composer::Note, const composer::Clip&, int steps, int sourceIndex, int sample,
+                       juce::MidiBuffer&);
     void noteOnTuned(const composer::Note&, double cents, int sourceIndex, int sample, juce::MidiBuffer&);
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GeneticVSTComposerJUCEAudioProcessor)
 };

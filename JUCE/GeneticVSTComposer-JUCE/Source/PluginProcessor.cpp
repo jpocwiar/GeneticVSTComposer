@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 #include "InterfaceText.h"
 #include "PluginEditor.h"
+#include "TheoryModule.h"
 #include <cmath>
 #include <condition_variable>
 #include <tuple>
@@ -200,9 +201,9 @@ GeneticVSTComposerJUCEAudioProcessor::GeneticVSTComposerJUCEAudioProcessor()
     cacheAudioParameters();
     // New phrases span four bars even when the host uses an odd or compound meter.
     // The engine's explicit beat-length mode remains available to imported and older phrases.
-    microWorkspace.settings.bars = 4;
-    microWorkspace.settings.followHost = true;
-    microWorkspace.settings.hostMeter = true;
+    microModule.settings.bars = 4;
+    microModule.settings.followHost = true;
+    microModule.settings.hostMeter = true;
     publishMicrotonalLocked();
     pendingComposition = std::make_unique<CompositionSchedule>();
     audioComposition = std::make_unique<CompositionSchedule>();
@@ -382,6 +383,10 @@ void Processor::setPhraseBass(int mode) {
     const bool stored = layers[slot] && layers[slot]->clips[0].count;
     if (!clip.count || mode < -1 || mode > 2 || (clip.phraseBass == mode && !stored))
         return;
+    if (!clip.standardTuning()) {
+        assignStatusLocked(otherTuningMessage);
+        return;
+    }
     if (!showDraft) pushHistoryLocked();
     if (stored && !showDraft) {
         auto set = editableLayersLocked(slot);
@@ -423,17 +428,21 @@ bool Processor::selectSlot(int slot) noexcept {
 void Processor::selectClip(int index) {
     index = juce::jlimit(0, 11, index);
     std::lock_guard<std::mutex> lock(documentMutex);
+    applyMicroPadSelectionLocked();
     const bool changed = selectSlot(index);
     if (changed && draftActive) {
         draftActive = false;
         assignStatusLocked("Preview discarded after selecting another variation.");
         publishLocked();
+    } else if (changed) {
+        refreshMicrotonalScoresLocked();
+        publishMicrotonalLocked(false, false);
     }
     if (!playing.load())
         audibleSlot.store(index);
 }
 Processor::Document Processor::documentLocked() const {
-    return {bank, customHarmony, grooveReference, grooveLoaded, chordClip, composition, layers};
+    return {bank, customHarmony, grooveReference, grooveLoaded, chordClip, composition, layers, archive};
 }
 void Processor::restoreDocumentLocked(const Document& d) {
     bank = d.bank;
@@ -447,6 +456,7 @@ void Processor::restoreDocumentLocked(const Document& d) {
         preview.store(false);
     grooveReference = d.groove;
     grooveLoaded = d.grooveLoaded;
+    archive = d.archive;
     customHarmonyEnabled.store(customHarmony.count > 0);
     draftActive = false;
 }
@@ -495,23 +505,29 @@ void Processor::publishLocked() {
         prepare(i, bank[i]);
     prepare(composer::slotCount, comparison);
     prepare(composer::slotCount + 1, draft);
-    juce::SpinLock::ScopedLockType lock(exchangeLock);
-    bassScratch.swap(pendingBass);
-    pendingBassAudio = hasBass;
-    for (size_t i = 0; i < pendingLayers.size(); ++i) {
-        const auto& next = i < layers.size() ? layers[i] : comparisonLayers;
-        if (pendingLayers[i] != next) {
-            pendingLayers[i] = next;
-            ++pendingLayerVersions[i];
+    {
+        juce::SpinLock::ScopedLockType lock(exchangeLock);
+        bassScratch.swap(pendingBass);
+        pendingBassAudio = hasBass;
+        for (size_t i = 0; i < pendingLayers.size(); ++i) {
+            const auto& next = i < layers.size() ? layers[i] : comparisonLayers;
+            if (pendingLayers[i] != next) {
+                pendingLayers[i] = next;
+                ++pendingLayerVersions[i];
+            }
         }
+        pendingBank = bank;
+        pendingComparison = comparison;
+        pendingDraft = draft;
+        // Chords in another tuning are previewed with bends; only 12-TET chords accompany a 12-TET melody.
+        pendingChords = chordClip;
+        pendingHasDraft = draftActive;
+        pendingDraftSlot = draftSlot;
+        pendingRevision = revision.fetch_add(1) + 1;
     }
-    pendingBank = bank;
-    pendingComparison = comparison;
-    pendingDraft = draft;
-    pendingChords = chordClip;
-    pendingHasDraft = draftActive;
-    pendingDraftSlot = draftSlot;
-    pendingRevision = revision.fetch_add(1) + 1;
+    // Both players read the one bank.
+    refreshMicrotonalScoresLocked();
+    publishMicrotonalLocked(false, true);
 }
 void Processor::setClip(int index, composer::Clip clip) {
     cancelled.store(true);
@@ -679,6 +695,8 @@ bool Processor::canAdaptMelodyToChords() const {
         return false;
     const int slot = selected.load();
     const auto& clip = bank[size_t(slot)];
+    if (!clip.standardTuning())
+        return false;
     const bool scoped = pendingRegion.enabled && pendingRegion.slot == slot;
     return std::any_of(clip.notes.begin(), clip.notes.begin() + clip.count, [&](const composer::Note& note) {
         return !note.locked && (!scoped || (note.start >= pendingRegion.start && note.start < pendingRegion.end));
@@ -695,6 +713,8 @@ juce::Result Processor::adaptMelodyToChords() {
     const auto& source = bank[size_t(slot)];
     if (!source.count)
         return juce::Result::fail("Select a melody with notes to adapt.");
+    if (!source.standardTuning())
+        return juce::Result::fail(otherTuningMessage);
     const bool scoped = pendingRegion.enabled && pendingRegion.slot == slot;
     const double start = scoped ? pendingRegion.start : 0.0;
     const double end = scoped ? std::min(pendingRegion.end, source.length) : source.length;
@@ -722,6 +742,8 @@ juce::Result Processor::harmonizeMelody() {
     const auto melody = selectedClip();
     if (melody.count == 0)
         return juce::Result::fail("Select a variation with notes first.");
+    if (!melody.standardTuning())
+        return juce::Result::fail(otherTuningMessage);
     composer::ChordGenerationSettings s;
     s.root = int(param("root"));
     s.scale = scaleIndex();
@@ -763,7 +785,22 @@ void Processor::setPhraseMenu(int id) {
         setParameter("phraseType", float(id - 3));
 }
 std::vector<composer::FitnessTerm> Processor::fitnessBreakdown() const {
-    return composer::fitnessBreakdown(displayedClip(), settings());
+    const auto clip = displayedClip();
+    if (clip.standardTuning())
+        return composer::fitnessBreakdown(clip, settings());
+    // A phrase in another tuning is explained by the module that composes in that tuning.
+    theory::Request request;
+    composer::Clip chords;
+    {
+        std::lock_guard<std::mutex> lock(documentMutex);
+        request.microtonal = microModule.settings;
+        chords = chordClip;
+    }
+    request.microtonal.tuning = clip.tuning;
+    request.microtonal.baseHz = clip.baseHz;
+    const bool sameSystem = chords.count > 0 && chords.baseHz == clip.baseHz &&
+                            microtonal::sameTuning(chords.tuning, clip.tuning);
+    return theory::moduleFor(clip.tuning, clip.baseHz).explain(clip, request, sameSystem ? &chords : nullptr);
 }
 composer::TimeSignature Processor::timeSignature() const {
     if (param("meterOverride") > 0.5f)
@@ -868,7 +905,7 @@ void Processor::applyHostMeter() {
     }
 }
 bool Processor::applyMicrotonalHostMeterLocked() {
-    const auto& current = microWorkspace.settings;
+    const auto& current = microModule.settings;
     const int signature = hostMeterSignature.load();
     const int numerator = signature >> 8, denominator = signature & 255;
     if (!current.hostMeter || !signature ||
@@ -883,7 +920,7 @@ bool Processor::applyMicrotonalHostMeterLocked() {
         return false;
     if (microSearchActive.load())
         cancelled.store(true);
-    microWorkspace.settings = updated;
+    microModule.settings = updated;
     publishMicrotonalLocked(true, false);
     return true;
 }
@@ -924,11 +961,32 @@ void Processor::finishCapture() {
     const auto meter = timeSignature();
     clip.numerator = meter.numerator;
     clip.denominator = meter.denominator;
+    composer::Clip replaced;
     {
         std::lock_guard<std::mutex> lock(documentMutex);
         clip.groups = groups;
         clip.groupCount = groupCount;
         clip.groupUnit = groupUnit > 0 ? groupUnit : meter.denominator;
+        replaced = bank[size_t(selected.load())];
+    }
+    if (!replaced.standardTuning()) {
+        // The capture keeps the system of the phrase it replaces: key 60 + k is degree k (D7).
+        const int top = pitch::highestDegree(replaced.tuning, replaced.baseHz);
+        int kept = 0;
+        for (int i = 0; i < clip.count; ++i) {
+            auto note = clip.notes[size_t(i)];
+            note.pitch -= 60;
+            note.cents = 0;
+            if (note.pitch >= 0 && note.pitch <= top)
+                clip.notes[size_t(kept++)] = note;
+        }
+        clip.count = kept;
+        clip.tuning = replaced.tuning;
+        clip.baseHz = replaced.baseHz;
+        if (kept == 0) {
+            setStatus("Play keys from 60 up: key 60 + k is degree k of this phrase's tuning. The phrase bank is unchanged.");
+            return;
+        }
     }
     const double bar = std::max(0.125, clip.numerator * 4.0 / std::max(1, clip.denominator));
     double endTime = 0;
@@ -957,7 +1015,7 @@ void Processor::serviceMessageThread() {
             std::lock_guard<std::mutex> lock(documentMutex);
             applyMicroPadSelectionLocked();
             applyMicrotonalHostMeterLocked();
-            evolve = microWorkspace.settings.evolveEachLoop;
+            evolve = microModule.settings.evolveEachLoop;
         }
         if (evolve && microEvolveRequested.load() && !busy.load()) {
             microEvolveRequested.store(false);
@@ -1173,6 +1231,10 @@ void Processor::buildRiffFamily(bool selectedRoleOnly) {
             assignStatusLocked("Choose a theme and build its family first.");
             return;
         }
+        if (!job.parent.standardTuning() || (selectedRoleOnly && !bank[slot].standardTuning())) {
+            assignStatusLocked(otherTuningMessage);
+            return;
+        }
         if ((selectedRoleOnly && bank[slot].favourite) ||
             (!selectedRoleOnly && slot != 0 && bank[0].favourite)) {
             assignStatusLocked("Unpin the destination key first.");
@@ -1313,6 +1375,16 @@ void Processor::beginSearch(bool evolve, bool overHarmony, bool regionOnly, doub
         parent = bank[parentSlot];
         startContent = contentRevision.load();
     }
+    if (!parent.standardTuning() && (evolve || s.mode == 2)) {
+        busy.store(false);
+        if (evolve && !regionOnly) {
+            // A phrase evolves in its own system (D3).
+            beginMicrotonalSearch(true, 0);
+            return;
+        }
+        setStatus(otherTuningMessage);
+        return;
+    }
     if (regionOnly) {
         if (!std::isfinite(start) || !std::isfinite(end) || start < 0 || end > parent.length || end <= start) {
             setStatus("Select a valid time range on the bar ruler first.");
@@ -1357,7 +1429,7 @@ void Processor::beginSearch(bool evolve, bool overHarmony, bool regionOnly, doub
     selectBestOnFinish = false;
     if (evolve)
         for (const auto& clip : bankSnapshot())
-            if (clip.favourite && clip.count > 0)
+            if (clip.favourite && clip.count > 0 && clip.standardTuning())
                 job.mates.push_back(clip);
     searchThread->submit(std::move(job));
 }
@@ -1387,24 +1459,35 @@ void Processor::beginMicrotonalSearch(bool evolve, int action) {
             busy.store(false);
             return;
         }
-        if (action != 1 && std::all_of(microWorkspace.variations.begin(), microWorkspace.variations.end(),
-                                       [](const microtonal::Clip& c) { return c.favourite; })) {
+        if (action != 1 && std::all_of(bank.begin(), bank.end(),
+                                       [](const composer::Clip& c) { return c.favourite; })) {
             assignStatusLocked("Unpin a variation to receive the new melody.");
             busy.store(false);
             return;
         }
         microSearchActive.store(true);
-        job.microSettings = microWorkspace.settings;
+        job.microSettings = microModule.settings;
         job.microSettings.seed = uint32_t(seedGenerator.nextInt());
-        job.microParent = microWorkspace.clip;
-        job.microHarmony = microWorkspace.chords;
-        job.microChords = microWorkspace.chordSettings;
+        job.microParent = microMelodyLocked();
+        job.microHarmony = microChordsLocked();
+        job.microChords = microModule.chordSettings;
+        // Evolution works in the system of the phrase it evolves (D3).
+        const auto& parent = job.microParent;
+        if (evolve && parent.count > 0 && !parent.standardTuning() && pitch::valid(parent.tuning) &&
+            (!microtonal::sameTuning(parent.tuning, job.microSettings.tuning) ||
+             parent.baseHz != job.microSettings.baseHz)) {
+            if (!microtonal::sameTuning(parent.tuning, job.microSettings.tuning))
+                job.microSettings.paletteCount = 0;
+            job.microSettings.tuning = parent.tuning;
+            job.microSettings.baseHz = parent.baseHz;
+        }
         job.startRevision = microSearchRevision;
-        job.microStartSlot = microWorkspace.selected;
+        job.startContent = contentRevision.load();
+        job.microStartSlot = selected.load();
         if (action == 1 || action == 2)
-            microWorkspace.chordStats = {};
+            microModule.chordStats = {};
         if (action != 1)
-            microWorkspace.stats = {};
+            microModule.stats = {};
     }
     searchThread->submit(std::move(job));
 }
@@ -1641,6 +1724,8 @@ juce::Result Processor::applyRegion(double start, double end, composer::RegionAc
     if (draftActive)
         return juce::Result::fail("Apply or discard the preview first.");
     const auto& source = bank[selected.load()];
+    if (!source.standardTuning())
+        return juce::Result::fail(otherTuningMessage);
     if (!std::isfinite(start) || !std::isfinite(end) || start < 0 || end <= start ||
         end > source.length + 1e-6)
         return juce::Result::fail("Select a time range inside the phrase using the piano-roll ruler.");
@@ -1661,6 +1746,8 @@ juce::Result Processor::previewAdjustment(double start, double end, composer::Ph
     if (draftActive)
         return juce::Result::fail("Keep or discard the preview before shaping another phrase.");
     const auto& source = bank[size_t(selected.load())];
+    if (!source.standardTuning())
+        return juce::Result::fail(otherTuningMessage);
     if (!std::isfinite(start) || !std::isfinite(end) || start < 0 || end <= start || end > source.length)
         return juce::Result::fail("Select a time range inside the phrase using the piano-roll ruler.");
     auto result = composer::adjustPhrase(source, start, end, action, s);
@@ -1699,6 +1786,9 @@ juce::Result Processor::previewCombination(int rhythm, int pitches, int accents)
     std::lock_guard<std::mutex> lock(documentMutex);
     if (bank[rhythm].count == 0 || bank[pitches].count == 0 || bank[accents].count == 0)
         return juce::Result::fail("All three source variations must contain notes.");
+    // Timing and accents carry over between systems; degrees mean something only in their own tuning.
+    if (bank[rhythm].baseHz != bank[pitches].baseHz || !microtonal::sameTuning(bank[rhythm].tuning, bank[pitches].tuning))
+        return juce::Result::fail("The rhythm and pitch sources use different tuning systems.");
     draft = composer::combineParts(bank[rhythm], bank[pitches], bank[accents]);
     draft.favourite = bank[selected.load()].favourite;
     draftSlot = selected.load();
@@ -1718,6 +1808,8 @@ juce::Result Processor::previewArrangement() {
     const auto source = bank[selected.load()];
     if (source.count == 0)
         return juce::Result::fail("Choose a non-empty motif first.");
+    if (!source.standardTuning())
+        return juce::Result::fail(otherTuningMessage);
     if (source.length * 4 > 128.0 || source.count > composer::maxNotes / 4)
         return juce::Result::fail(
             "Use a motif of at most 32 beats and 128 notes for a four-part arrangement.");

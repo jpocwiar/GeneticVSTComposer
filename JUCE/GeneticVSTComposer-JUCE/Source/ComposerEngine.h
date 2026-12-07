@@ -1,4 +1,5 @@
 #pragma once
+#include "TuningSystem.h"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -31,8 +32,19 @@ struct Clip {
     int riffKey = -1; // Physical key in an explicitly built performance family.
     // -1 inherits the family setting on riff keys and means no bass on an ordinary phrase.
     int phraseBass = -1;
-    int bassMode(int familyMode) const { return phraseBass >= 0 ? phraseBass : (riffKey >= 0 ? familyMode : 0); }
-    bool hasBassArrangement() const { return riffKey >= 0 || phraseBass > 0; }
+    // The riff bass reads scale degrees of 12-TET; a phrase in another tuning has none.
+    int bassMode(int familyMode) const {
+        return !standardTuning() ? 0 : phraseBass >= 0 ? phraseBass : (riffKey >= 0 ? familyMode : 0);
+    }
+    bool hasBassArrangement() const { return standardTuning() && (riffKey >= 0 || phraseBass > 0); }
+    // Pitch space of every note (docs/TUNING_SYSTEMS_PLAN_PL.md). A note's pitch is a degree of this
+    // tuning above baseHz. Standard 12-TET with the MIDI-key base keeps pitch == MIDI key.
+    pitch::Tuning tuning;
+    double baseHz = pitch::midiZeroHz;
+    bool polyphonic = false;
+    bool standardTuning() const {
+        return !tuning.rational && tuning.divisions == 12 && baseHz == pitch::midiZeroHz;
+    }
 };
 bool samePlayback(const Clip&, const Clip&);
 using Bank = std::array<Clip, slotCount>;

@@ -1,8 +1,10 @@
 #include "AllocationGuard.h"
 #include "MicrotonalComposerPanel.h"
 #include "PluginEditor.h"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -28,6 +30,47 @@ juce::Component* find(juce::Component& parent, const juce::String& id) {
         if (auto* result = find(*c, id))
             return result;
     return nullptr;
+}
+// The bank is shared with 12-TET and starts with its phrases. Tests written for an empty
+// microtonal bank start from empty slots.
+void clearBank(Processor& p) {
+    for (int i = 0; i < composer::slotCount; ++i)
+        p.setClip(i, composer::Clip{});
+}
+// The Clip node of a bank slot in a saved session.
+juce::ValueTree clipNode(const juce::ValueTree& session, int slot) {
+    for (int child = 0, index = 0; child < session.getNumChildren(); ++child)
+        if (session.getChild(child).hasType("Clip") && index++ == slot)
+            return session.getChild(child);
+    return {};
+}
+// A phrase as the microtonal workspace stored it before the single bank (MicrotonalWorkspace v1/v2).
+juce::ValueTree legacyMicroClip(const microtonal::Clip& c, const char* type) {
+    juce::ValueTree clip(type, {{"baseHz", c.baseHz},
+                                {"length", c.length},
+                                {"seed", juce::int64(c.seed)},
+                                {"numerator", c.numerator},
+                                {"denominator", c.denominator},
+                                {"grid", c.grid},
+                                {"groups", juce::String(composer::groupingText(c.groups, c.groupCount))},
+                                {"groupUnit", c.groupUnit},
+                                {"polyphonic", c.polyphonic},
+                                {"favourite", c.favourite}});
+    clip.addChild(juce::ValueTree("PitchSpace", {{"rational", c.tuning.rational},
+                                                 {"divisions", c.tuning.divisions},
+                                                 {"ratios", c.tuning.rational ? juce::String(microtonal::ratioText(c.tuning))
+                                                                              : juce::String()}}),
+                  -1, nullptr);
+    for (int i = 0; i < c.count; ++i) {
+        const auto& n = c.notes[size_t(i)];
+        clip.addChild(juce::ValueTree("Degree", {{"start", n.start},
+                                                 {"duration", n.duration},
+                                                 {"degree", n.pitch},
+                                                 {"velocity", n.velocity},
+                                                 {"locked", n.locked}}),
+                      -1, nullptr);
+    }
+    return clip;
 }
 juce::ValueTree state(Processor& p) {
     juce::MemoryBlock data;
@@ -70,7 +113,6 @@ void testCopyMelodyToUnequalTuning() {
     source.notes[3] = {2.625, 0.5, 73, 84};
     p->setClip(3, source);
     p->selectClip(3);
-    p->selectMicrotonalVariation(6);
     auto settings = p->microtonalSnapshot().settings;
     settings.baseHz = 220;
     settings.octaves = 2;
@@ -79,59 +121,61 @@ void testCopyMelodyToUnequalTuning() {
               microtonal::setDegreePalette(settings, "0 2 3", error) && p->setMicrotonalSettings(settings).wasOk(),
           "could not configure unequal tuning for Melody copy");
 
-    microtonal::Clip target;
-    target.count = 1;
-    target.notes[0] = {0, 1, 4, 72};
-    p->setMicrotonalClip(target);
-    p->pinMicrotonalVariation(6);
+    // One bank: the copy keeps the original and takes the next unpinned slot without locked notes.
+    auto sameBank = [](const composer::Bank& a, const composer::Bank& b) {
+        for (int i = 0; i < composer::slotCount; ++i)
+            if (!composer::samePlayback(a[size_t(i)], b[size_t(i)]) || a[size_t(i)].favourite != b[size_t(i)].favourite)
+                return false;
+        return true;
+    };
+    for (int i = 0; i < composer::slotCount; ++i)
+        if (i != 3)
+            p->toggleFavourite(i);
     auto expectProtected = [&] {
-        const auto before = state(*p);
-        check(p->copyMelodyToMicrotonal().failed() && before.isEquivalentTo(state(*p)),
-              "copy overwrote a protected microtonal destination");
+        const auto before = p->bankSnapshot();
+        check(p->copyMelodyToMicrotonal().failed() && sameBank(before, p->bankSnapshot()) && p->selectedIndex() == 3,
+              "copy overwrote a protected destination");
     };
     expectProtected();
-    p->pinMicrotonalVariation(6);
-    target.notes[0].locked = true;
-    p->setMicrotonalClip(target);
+    composer::Clip locked;
+    locked.count = 1;
+    locked.notes[0] = {0, 1, 60, 72, true};
+    p->toggleFavourite(4);
+    p->setClip(4, locked);
     expectProtected();
-    target.notes[0].locked = false;
-    p->setMicrotonalClip(target);
-    const auto before = state(*p);
-    check(p->copyMelodyToMicrotonal().wasOk(), "copy to an editable microtonal slot failed");
+    p->toggleFavourite(5);
+    const auto before = p->bankSnapshot();
+    const auto parametersBefore = state(*p).getChildWithName("Parameters");
+    check(p->copyMelodyToMicrotonal().wasOk(), "copy to an editable slot failed");
+    check(p->selectedIndex() == 5, "the copy is not selected");
     const auto copy = p->microtonalSnapshot().clip;
     check(copy.count == source.count && copy.seed == source.seed && copy.length == source.length &&
               copy.grid == source.grid && copy.numerator == 7 && copy.denominator == 8 &&
               copy.groupUnit == 8 && copy.groupCount == 3 && copy.groups == source.groups,
           "Melody copy lost meter, grouping, length, seed or grid");
+    check(copy.tuning.rational && copy.baseHz == 220 && !copy.standardTuning(), "the copy is not in the chosen system");
     // The 9/8 is excluded. At 220 Hz, B3 is +200 cents, above the midpoint between
     // 1/1 and 5/4 (~193.16 cents); the same key bent down 30 cents lands below it.
     const double expectedHz[]{275, 220, 330, 550};
     for (int i = 0; i < copy.count; ++i) {
         const auto& converted = copy.notes[size_t(i)];
         const auto& original = source.notes[size_t(i)];
-        check(std::abs(microtonal::frequency(copy, converted.degree) - expectedHz[i]) < 1e-8,
+        check(std::abs(microtonal::frequency(copy, converted.pitch) - expectedHz[i]) < 1e-8,
               "Melody copy chose a wrong frequency in an unequal ratio palette");
         check(converted.start == original.start && converted.duration == original.duration &&
                   converted.velocity == original.velocity && converted.locked == original.locked,
               "Melody copy changed timing, accents or locks");
     }
-    auto expected = before.createCopy();
-    auto updated = state(*p);
-    const auto workspace = updated.getChildWithName("MicrotonalWorkspace");
-    const auto variations = workspace.getChildWithName("Variations");
-    const auto previousVariations = before.getChildWithName("MicrotonalWorkspace").getChildWithName("Variations");
-    check(int(workspace.getProperty("selected")) == 6 &&
-              int(variations.getChild(6).getChildWithName("Degree").getProperty("degree")) == 2,
-          "Melody copy missed the selected bank slot");
-    for (int i = 0; i < microtonal::slotCount; ++i)
-        if (i != 6)
-            check(variations.getChild(i).isEquivalentTo(previousVariations.getChild(i)),
-                  "Melody copy changed another microtonal slot");
-    expected.removeChild(expected.getChildWithName("MicrotonalWorkspace"), nullptr);
-    updated.removeChild(workspace, nullptr);
-    check(expected.isEquivalentTo(updated), "Melody copy changed the conventional bank or parameters");
+    const auto after = p->bankSnapshot();
+    for (int i = 0; i < composer::slotCount; ++i)
+        if (i != 5)
+            check(composer::samePlayback(after[size_t(i)], before[size_t(i)]) &&
+                      after[size_t(i)].favourite == before[size_t(i)].favourite,
+                  "Melody copy changed another slot or the original");
+    check(after[3].standardTuning() && composer::samePlayback(after[3], before[3]), "the original phrase changed");
+    check(state(*p).getChildWithName("Parameters").isEquivalentTo(parametersBefore), "Melody copy changed parameters");
     p->undoMicrotonal();
-    check(before.isEquivalentTo(state(*p)), "one Undo did not restore the complete microtonal destination");
+    check(sameBank(before, p->bankSnapshot()), "one Undo did not restore the destination");
 }
 void testMicrotonalLiveSwitching() {
     auto p = std::make_unique<Processor>();
@@ -182,7 +226,7 @@ void testMicrotonalLiveSwitching() {
     p->selectMicrotonalVariation(2);
     render(16);
     check(notes().empty() && p->queuedMicrotonalVariation() == 2, "latest micro selection did not win");
-    clip.notes[0].degree = 5;
+    clip.notes[0].pitch = 5;
     p->setMicrotonalClip(clip);
     render(16);
     check(notes().empty() && p->audibleMicrotonalVariation() == 0, "editing a queued clip interrupted playback");
@@ -252,6 +296,7 @@ void testMicrotonalMidiPads() {
     settings.followHost = false;
     p->setMicrotonalSettings(settings);
     p->setMicrotonalMode(true);
+    clearBank(*p);
     microtonal::Clip clip;
     clip.count = 1;
     clip.baseHz = 440;
@@ -297,9 +342,12 @@ void testMicrotonalMidiPads() {
     check(render(32).empty() && !p->isPlaying() && p->microtonalSnapshot().selected == 1,
           "stopped pad should prepare the selected slot without starting playback");
     const auto saved = state(*p);
-    const auto savedMicro = saved.getChildWithName("MicrotonalWorkspace");
-    check(int(savedMicro.getProperty("selected")) == 1 &&
-              int(savedMicro.getChildWithName("Sequence").getChildWithName("Degree").getProperty("degree")) == 2,
+    juce::ValueTree savedClip;
+    for (int child = 0, index = 0; child < saved.getNumChildren(); ++child)
+        if (saved.getChild(child).hasType("Clip") && index++ == 1)
+            savedClip = saved.getChild(child);
+    check(int(saved.getProperty("selected")) == 1 &&
+              int(savedClip.getChildWithName("Note").getProperty("pitch")) == 2,
           "saving immediately after a pad lost the selected variation");
     p->selectMicrotonalVariation(0);
     p->startMicrotonalAudition();
@@ -320,16 +368,24 @@ void testMicrotonalMidiPads() {
     note(48, 19);
     check(render(52) == Events{{19, -71}, {19, 69}} && p->audibleMicrotonalVariation() == 0,
           "immediate pad did not respect its timestamp, MIDI range or empty slots");
+    // Chords in another tuning are a ChordVoicing with its own PitchSpace (state v9): here a
+    // one-note chord in the system of variation 1.
     auto withChords = saved.createCopy();
-    auto ws = withChords.getChildWithName("MicrotonalWorkspace");
-    auto chords = ws.getChildWithName("Chords");
-    chords.copyPropertiesAndChildrenFrom(ws.getChildWithName("Variations").getChild(0), nullptr);
+    juce::ValueTree chords("ChordVoicing");
+    for (int child = 0; child < withChords.getNumChildren(); ++child)
+        if (withChords.getChild(child).hasType("Clip")) {
+            chords.copyPropertiesAndChildrenFrom(withChords.getChild(child), nullptr);
+            break;
+        }
     chords.setProperty("length", 0.5, nullptr);
     chords.setProperty("polyphonic", true, nullptr);
-    auto voice = chords.getChildWithName("Degree");
-    voice.setProperty("degree", 7, nullptr);
+    auto voice = chords.getChildWithName("Note");
+    voice.setProperty("pitch", 7, nullptr);
     voice.setProperty("duration", 0.5, nullptr);
+    withChords.removeChild(withChords.getChildWithName("ChordVoicing"), nullptr);
+    withChords.appendChild(chords, nullptr);
     restore(*p, withChords);
+    check(p->microtonalSnapshot().chords.count == 1, "chords in another tuning did not restore");
     check(p->microtonalSnapshot().settings.midiPads, "saved pad mode did not restore");
     render(32); // Consume the note cleanup requested by state restoration.
     p->selectMicrotonalVariation(0);
@@ -410,7 +466,8 @@ void testLivePairEligibility() {
     p->setMicrotonalSettings(settings);
     await(*p);
     const auto current = p->microtonalSnapshot();
-    check(current.selected == 6 && current.variations[7].favourite && current.variations[7].count == 0 &&
+    // The shared bank starts with 12-TET phrases; the pinned slot keeps its own.
+    check(current.selected == 6 && current.variations[7].favourite && current.variations[7].standardTuning() &&
               current.clip.count > 0 && current.chords.count > 0 && p->microtonalPairAvailability().wasOk() &&
               current.settings.swing == 0.21 && !current.settings.monitor && current.settings.midiPads &&
               current.settings.mpe,
@@ -539,29 +596,25 @@ void testMicrotonalHarmonyWorkflow() {
     for (const auto& c : before.variations)
         check(c.count > 0 && c.length == 7 && c.numerator == 7, "micro bank was not filled");
     p->pinMicrotonalVariation(4);
-    const auto pinned = state(*p)
-                            .getChildWithName("MicrotonalWorkspace")
-                            .getChildWithName("Variations")
-                            .getChild(4)
-                            .createCopy();
+    const auto pinned = clipNode(state(*p), 4).createCopy();
     p->generateMicrotonal(false);
     await(*p);
-    check(pinned.isEquivalentTo(
-              state(*p).getChildWithName("MicrotonalWorkspace").getChildWithName("Variations").getChild(4)),
-          "micro regeneration replaced a pinned variation");
+    check(pinned.isEquivalentTo(clipNode(state(*p), 4)), "micro regeneration replaced a pinned variation");
     auto chordSettings = p->microtonalSnapshot().chordSettings;
     chordSettings.rhythm = 2;
     p->setMicrotonalChordSettings(chordSettings);
-    const auto melodyBefore =
-        state(*p).getChildWithName("MicrotonalWorkspace").getChildWithName("Variations").createCopy();
+    const auto melodyBefore = p->bankSnapshot();
     p->generateMicrotonalChords();
     await(*p);
     auto snapshot = p->microtonalSnapshot();
     check(snapshot.chords.polyphonic && snapshot.chords.count == 18 && snapshot.chords.length == 7,
           "micro chord worker did not respect meter and grouping");
-    check(melodyBefore.isEquivalentTo(
-              state(*p).getChildWithName("MicrotonalWorkspace").getChildWithName("Variations")),
-          "chord-only generation changed melody variations");
+    {
+        const auto melodyAfter = p->bankSnapshot();
+        for (int i = 0; i < composer::slotCount; ++i)
+            check(composer::samePlayback(melodyBefore[size_t(i)], melodyAfter[size_t(i)]),
+                  "chord-only generation changed melody variations");
+    }
     p->undoMicrotonal();
     check(p->microtonalSnapshot().chords.count == 0, "micro chord undo missing");
     p->redoMicrotonal();
@@ -613,28 +666,32 @@ void testMicrotonalHarmonyWorkflow() {
               "combined export lost meter, grouping or chord voices");
     }
     pairFile.deleteFile();
-    for (int i = 0; i < conventional.getNumChildren(); ++i)
-        if (conventional.getChild(i).hasType("Clip"))
-            check(conventional.getChild(i).isEquivalentTo(saved.getChild(i)),
-                  "micro harmony changed conventional melody bank");
+    // One bank: the microtonal phrases are the bank, and no 12-TET chord symbols were created.
+    check(p->customHarmonyText().isEmpty() && !p->bankSnapshot()[size_t(p->selectedIndex())].standardTuning(),
+          "micro harmony left the bank in 12-TET or created chord symbols");
     // Near pitches may share a MIDI key; each simultaneous voice still owns its channel.
     auto polyState = saved.createCopy();
-    auto chords = polyState.getChildWithName("MicrotonalWorkspace").getChildWithName("Chords");
-    chords.removeAllChildren(nullptr);
-    chords.setProperty("baseHz", 440.0, nullptr);
-    chords.setProperty("length", 4.0, nullptr);
-    chords.setProperty("numerator", 4, nullptr);
-    chords.setProperty("denominator", 4, nullptr);
-    chords.setProperty("groups", "", nullptr);
-    chords.setProperty("groupUnit", 4, nullptr);
+    polyState.removeChild(polyState.getChildWithName("ChordVoicing"), nullptr);
+    juce::ValueTree chords("ChordVoicing", {{"length", 4.0},
+                                            {"grid", 0.5},
+                                            {"numerator", 4},
+                                            {"denominator", 4},
+                                            {"favourite", false},
+                                            {"seed", 0},
+                                            {"baseHz", 440.0},
+                                            {"polyphonic", true}});
     chords.addChild(juce::ValueTree("PitchSpace", {{"rational", false}, {"divisions", 72}, {"ratios", ""}}),
                     -1, nullptr);
     for (int degree = 0; degree < 3; ++degree)
-        chords.addChild(
-            juce::ValueTree("Degree",
-                            {{"start", 0.0}, {"duration", 1.0}, {"degree", degree}, {"velocity", 100}}),
-            -1, nullptr);
+        chords.addChild(juce::ValueTree("Note", {{"start", 0.0},
+                                                 {"duration", 1.0},
+                                                 {"pitch", degree},
+                                                 {"velocity", 100},
+                                                 {"locked", false}}),
+                        -1, nullptr);
+    polyState.appendChild(chords, nullptr);
     restore(*p, polyState);
+    check(p->microtonalSnapshot().chords.count == 3, "72-EDO chords did not restore");
     juce::AudioBuffer<float> audio(2, 128);
     juce::MidiBuffer midi;
     midi.ensureSize(65536);
@@ -946,8 +1003,246 @@ void runSearchBudgetAudit() {
     std::cout << "processor-micro: " << micro.stats.generation << "/600 gen | " << micro.stats.evaluations
               << " pitch eval + " << micro.stats.rhythmEvaluations << " rhythm eval" << std::endl;
 }
+// Western tools read 12-TET scale degrees. A phrase in another tuning is refused, never misread,
+// while tools that move only timing and accents keep working on it.
+void testWesternToolsRefuseOtherTunings() {
+    const juce::String refused = "Available in 12-TET. This phrase uses another tuning system.";
+    auto p = std::make_unique<Processor>();
+    clearBank(*p);
+    composer::Clip phrase;
+    phrase.tuning = pitch::edo(19);
+    phrase.baseHz = 130.8127826503;
+    phrase.length = 4;
+    for (int i = 0; i < 8; ++i)
+        phrase.notes[size_t(phrase.count++)] = {i * 0.5, 0.5, 19 + i * 3, 70 + i * 5};
+    composer::Clip western;
+    western.length = 4;
+    for (int i = 0; i < 4; ++i)
+        western.notes[size_t(western.count++)] = {double(i) + 0.125, 0.75, 60 + i * 2, 110 - i * 10};
+    p->setClip(0, phrase);
+    p->setClip(1, western);
+    p->selectClip(0);
+    check(p->setCustomHarmony("C:1 F:1 G:1 C:1").wasOk(), "custom harmony for the refusal test");
+    const auto before = p->selectedClip();
+    const juce::Result results[]{p->harmonizeMelody(),
+                                 p->adaptMelodyToChords(),
+                                 p->applyRegion(0, 2, composer::RegionAction::Simplify),
+                                 p->previewAdjustment(0, 2, composer::PhraseAdjustment::Denser),
+                                 p->previewArrangement(),
+                                 p->captureMotif(0, 2),
+                                 p->developSelectedMotif(0),
+                                 p->createComposition(),
+                                 p->addCompositionSection(),
+                                 p->generateAiIdeas(),
+                                 p->preferVariation(0, 1)};
+    for (const auto& result : results)
+        check(result.failed() && result.getErrorMessage() == refused, "a Western tool accepted a phrase in another tuning");
+    check(!p->canAdaptMelodyToChords() && !p->hasDraft(), "adapting a phrase in another tuning was offered");
+    for (const std::function<void()> action : {std::function<void()>([&] { p->setPhraseBass(1); }),
+                                               std::function<void()>([&] { p->buildRiffFamily(); }),
+                                               std::function<void()>([&] { p->generatePhraseLayer(1); })}) {
+        p->setStatus({});
+        action();
+        check(!p->isGenerating() && p->statusText() == refused, "a Western generator accepted a phrase in another tuning");
+    }
+    const auto after = p->selectedClip();
+    check(after.count == before.count && after.tuning.divisions == 19 && after.phraseBass == -1 &&
+              std::equal(before.notes.begin(), before.notes.begin() + before.count, after.notes.begin(),
+                         [](const composer::Note& a, const composer::Note& b) { return a.pitch == b.pitch; }),
+          "a refused tool changed the phrase");
+    const auto terms = p->fitnessBreakdown();
+    check(terms.size() == 5 && juce::String(terms[0].name) == "Harmonicity",
+          "the score of a phrase in another tuning was not explained by its own module");
+    // Degrees from one tuning are meaningless in another; rhythm and accents carry over.
+    const auto mixed = p->previewCombination(1, 0, 1);
+    check(mixed.failed() && !p->hasDraft(), "pitches were combined across tuning systems");
+    check(p->previewCombination(0, 0, 1).wasOk() && p->displayedClip().tuning.divisions == 19 &&
+              p->displayedClip().notes[0].velocity == 110,
+          "rhythm and accents from another system did not combine with the phrase");
+    p->discardDraft();
+    p->selectClip(1);
+    p->useSelectedAsGroove();
+    p->selectClip(0);
+    check(p->applyGroove(1.0f, 1.0f).wasOk(), "a groove could not shape a phrase in another tuning");
+    const auto grooved = p->selectedClip();
+    check(grooved.tuning.divisions == 19 && grooved.notes[0].pitch == phrase.notes[0].pitch &&
+              grooved.notes[0].velocity != phrase.notes[0].velocity,
+          "the groove changed the pitches or ignored the phrase");
+}
+// A phrase in another tuning plays in the main player as the nearest key plus a bend. Keys from 60
+// move it by steps of its own tuning (D7); in a tuning from ratios they multiply by the step's ratio.
+// Capture into such a phrase reads key 60 + k as degree k.
+void testTunedPhraseInMainPlayer() {
+    struct Sounded {
+        int key;
+        double cents;
+    };
+    const auto perform = [](const composer::Clip& phrase, int transposeKey, int notes) {
+        auto p = std::make_unique<Processor>();
+        p->prepareToPlay(48000, 256);
+        p->setClip(2, phrase);
+        p->selectClip(2);
+        for (const char* id : {"swing", "humanize"})
+            p->parameters.getParameter(id)->setValueNotifyingHost(0);
+        p->setPreview(true);
+        juce::AudioBuffer<float> audio(2, 256);
+        juce::MidiBuffer midi;
+        midi.ensureSize(65536);
+        std::vector<Sounded> heard;
+        int bend = 8192;
+        for (int block = 0; block < 2000 && int(heard.size()) < notes; ++block) {
+            midi.clear();
+            if (block == 0 && transposeKey >= 60)
+                midi.addEvent(juce::MidiMessage::noteOn(1, transposeKey, juce::uint8(100)), 0);
+            long allocations;
+            {
+                composertest::AllocationGuard guard;
+                p->processBlock(audio, midi);
+                allocations = guard.count();
+            }
+            check(allocations == 0, "a phrase in another tuning allocates on the audio thread");
+            for (const auto event : midi) {
+                const auto m = event.getMessage();
+                if (m.isPitchWheel())
+                    bend = m.getPitchWheelValue();
+                else if (m.isNoteOn() && int(heard.size()) < notes) {
+                    check(m.getChannel() == 1, "a melody in another tuning left its bend channel");
+                    heard.push_back({m.getNoteNumber(), (bend - 8192) * 200.0 / 8192.0});
+                }
+            }
+        }
+        check(int(heard.size()) == notes, "a phrase in another tuning did not play");
+        return heard;
+    };
+    // Cents above C3 (MIDI 48), the base of both phrases, as the sounding key and bend.
+    const auto sounds = [](const Sounded& heard, double cents) {
+        const int key = 48 + int(std::lround(cents / 100.0));
+        return heard.key == key && std::abs(heard.cents - (cents - 100.0 * (key - 48))) < 0.05;
+    };
+    const auto step19 = [](int degree) { return degree * 1200.0 / 19; };
+    composer::Clip edo19;
+    edo19.tuning = pitch::edo(19);
+    edo19.baseHz = 130.8127826503;
+    edo19.length = 4;
+    const int degrees[]{0, 3, 19, 11};
+    for (int i = 0; i < 4; ++i)
+        edo19.notes[size_t(edo19.count++)] = {double(i), 0.5, degrees[i], 100};
+    const auto plain = perform(edo19, -1, 4);
+    for (int i = 0; i < 4; ++i)
+        check(sounds(plain[size_t(i)], step19(degrees[i])), "a 19-EDO degree did not sound as its key plus bend");
+    const auto moved = perform(edo19, 63, 4);
+    for (int i = 0; i < 4; ++i)
+        check(sounds(moved[size_t(i)], step19(degrees[i] + 3)), "key 63 did not move a 19-EDO phrase by three steps");
+    composer::Clip just;
+    std::string error;
+    check(pitch::parseRatios("1/1 9/8 5/4 3/2", just.tuning, error), "ratio tuning");
+    just.baseHz = 130.8127826503;
+    just.length = 2;
+    just.notes[size_t(just.count++)] = {0.0, 0.5, 0, 100};
+    just.notes[size_t(just.count++)] = {1.0, 0.5, 1, 100};
+    // Two steps multiply by 5/4. Shifting the index instead would turn 9/8 into 3/2.
+    const auto ratio = perform(just, 62, 2);
+    check(sounds(ratio[0], 1200 * std::log2(5.0 / 4)) && sounds(ratio[1], 1200 * std::log2(45.0 / 32)),
+          "a ratio tuning was transposed by index instead of by the step's ratio");
+
+    auto p = std::make_unique<Processor>();
+    p->prepareToPlay(48000, 32);
+    p->setClip(0, edo19);
+    p->selectClip(0);
+    p->parameters.getParameter("capturePhrase")->setValueNotifyingHost(1);
+    Head head;
+    p->setPlayHead(&head);
+    const auto play = [&](int key, int velocity, double beat) {
+        head.ppq = beat;
+        juce::AudioBuffer<float> audio(2, 32);
+        juce::MidiBuffer midi;
+        midi.addEvent(velocity ? juce::MidiMessage::noteOn(1, key, juce::uint8(velocity))
+                               : juce::MidiMessage::noteOff(1, key),
+                      0);
+        p->processBlock(audio, midi);
+    };
+    play(60, 100, 4.0);
+    play(60, 0, 4.5);
+    play(50, 100, 5.0);
+    play(50, 0, 5.5);
+    play(79, 100, 6.0);
+    play(79, 0, 6.5);
+    p->finishCapture();
+    const auto captured = p->selectedClip();
+    check(captured.tuning.divisions == 19 && captured.baseHz == edo19.baseHz && captured.count == 2 &&
+              captured.notes[0].pitch == 0 && captured.notes[1].pitch == 19 &&
+              std::abs(captured.notes[1].start - 2.0) < 1e-3,
+          "capture into a 19-EDO phrase did not read key 60 + k as degree k");
+    p->parameters.getParameter("capturePhrase")->setValueNotifyingHost(0);
+    p->setPlayHead(nullptr);
+}
+// The header's System selector replaces the Microtonal tab: 12-TET shows the Western pages and any
+// other tuning the module's page. A migrated session offers its other bank through Swap and Delete.
+void testSystemSelectorAndArchive() {
+    auto p = std::make_unique<Processor>();
+    std::unique_ptr<juce::AudioProcessorEditor> base(p->createEditor());
+    auto* editor = dynamic_cast<GeneticVSTComposerJUCEAudioProcessorEditor*>(base.get());
+    editor->setVisible(true);
+    editor->refreshDisplay();
+    auto* system = dynamic_cast<juce::ComboBox*>(find(*editor, "system-selector"));
+    auto* compose = find(*editor, "compose-main-tab");
+    check(system && compose && system->isVisible() && system->getSelectedId() == 1 && !p->isMicrotonalMode() &&
+              compose->isEnabled() && !find(*editor, "archive-notice")->isVisible(),
+          "the System selector did not start in 12-TET");
+    system->setSelectedId(119, juce::sendNotificationSync);
+    editor->refreshDisplay();
+    check(p->isMicrotonalMode() && p->microtonalTuning().divisions == 19 && !p->microtonalTuning().rational &&
+              system->isVisible() && system->getSelectedId() == 119 && !compose->isEnabled(),
+          "choosing 19-EDO did not open the module's page in 19-EDO");
+    system->setSelectedId(1, juce::sendNotificationSync);
+    editor->refreshDisplay();
+    check(!p->isMicrotonalMode() && system->getSelectedId() == 1 && compose->isEnabled(),
+          "choosing 12-TET did not return to the Western pages");
+
+    // A version-8 session saved in the microtonal workspace, with the user's own phrase in the
+    // conventional bank too. An untouched factory bank would not be archived.
+    composer::Clip own;
+    own.length = 4;
+    own.notes[size_t(own.count++)] = {0.0, 2.0, 64, 90};
+    p->setClip(0, own);
+    auto session = state(*p);
+    session.setProperty("version", 8, nullptr);
+    auto workspace = session.getChildWithName("MicrotonalWorkspace");
+    workspace.setProperty("version", 1, nullptr);
+    workspace.setProperty("active", true, nullptr);
+    workspace.removeChild(workspace.getChildWithName("ChordSettings"), nullptr);
+    microtonal::Clip phrase;
+    phrase.length = 4;
+    phrase.notes[size_t(phrase.count++)] = {0.0, 1.0, 3, 100};
+    workspace.addChild(legacyMicroClip(phrase, "Sequence"), -1, nullptr);
+    const auto western = p->bankSnapshot();
+    restore(*p, session);
+    editor->refreshDisplay();
+    auto* notice = find(*editor, "archive-notice");
+    auto* swap = dynamic_cast<juce::Button*>(find(*editor, "archive-swap"));
+    auto* drop = dynamic_cast<juce::Button*>(find(*editor, "archive-delete"));
+    check(p->hasArchivedBank() && !p->bankSnapshot()[0].standardTuning(), "the migration did not archive the other bank");
+    check(notice->isVisible() && swap->isVisible() && drop->isVisible(), "a migrated session did not offer its other bank");
+    // The selector shows the system of the next generation, the one the session's settings name.
+    check(p->isMicrotonalMode() && system->getSelectedId() == 100 + p->microtonalTuning().divisions,
+          "the System selector did not follow the restored session");
+    swap->onClick();
+    check(p->hasArchivedBank() && composer::samePlayback(p->bankSnapshot()[0], western[0]),
+          "Swap did not bring the archived bank in");
+    swap->onClick();
+    check(!p->bankSnapshot()[0].standardTuning(), "a second Swap did not restore the migrated bank");
+    drop->onClick();
+    editor->refreshDisplay();
+    check(!p->hasArchivedBank() && !notice->isVisible() && !swap->isVisible(), "Delete left the archived bank");
+    p->undo();
+    editor->refreshDisplay();
+    check(p->hasArchivedBank() && notice->isVisible(), "Undo did not bring the archived bank back");
+}
 void runMicrotonalLabTests(const juce::File& screenshots) {
     testCopyMelodyToUnequalTuning();
+    testSystemSelectorAndArchive();
+    testTunedPhraseInMainPlayer();
+    testWesternToolsRefuseOtherTunings();
     testMicrotonalLiveSwitching();
     testLivePairEligibility();
     testLivePairRejectsUnplayableSwing();
@@ -1036,28 +1331,29 @@ void runMicrotonalLabTests(const juce::File& screenshots) {
     const auto after = state(*p);
     check(before.getChildWithName("Parameters").isEquivalentTo(after.getChildWithName("Parameters")),
           "micro mode changed melody parameters");
-    for (int i = 0; i < before.getNumChildren(); ++i)
-        if (before.getChild(i).hasType("Clip"))
-            check(before.getChild(i).isEquivalentTo(after.getChild(i)), "micro mode changed the melody bank");
+    // One bank: the new phrases are in 7-EDO. The 12-TET chord sequence stays untouched.
+    for (const auto& clip : p->bankSnapshot())
+        check(clip.favourite || clip.tuning.divisions == 7, "micro generation left a 12-TET phrase unpinned");
     check(before.getChildWithName("ChordVoicing").isEquivalentTo(after.getChildWithName("ChordVoicing")) &&
-              before.getProperty("harmony") == after.getProperty("harmony") &&
-              revision == p->documentRevision(),
-          "micro mode changed harmony or undo document");
+              before.getProperty("harmony") == after.getProperty("harmony") && revision != p->documentRevision(),
+          "micro generation changed the 12-TET chords or skipped the document history");
 
-    // Inject a known exact 7-EDO phrase into the independent state, not through MIDI-key storage.
+    // Inject a known exact 7-EDO phrase into the selected slot, stored as degrees.
     auto saved = after.createCopy();
-    auto sequence = saved.getChildWithName("MicrotonalWorkspace").getChildWithName("Sequence");
+    auto sequence = clipNode(saved, int(saved.getProperty("selected")));
     for (int i = sequence.getNumChildren() - 1; i >= 0; --i)
-        if (sequence.getChild(i).hasType("Degree"))
+        if (sequence.getChild(i).hasType("Note"))
             sequence.removeChild(i, nullptr);
     for (int i = 0; i < 4; ++i)
-        sequence.addChild(
-            juce::ValueTree("Degree",
-                            {{"start", double(i)}, {"duration", 0.75}, {"degree", i}, {"velocity", 100}}),
-            -1, nullptr);
+        sequence.addChild(juce::ValueTree("Note", {{"start", double(i)},
+                                                   {"duration", 0.75},
+                                                   {"pitch", i},
+                                                   {"velocity", 100},
+                                                   {"locked", false}}),
+                          -1, nullptr);
     restore(*p, saved);
     const auto exact = p->microtonalSnapshot().clip;
-    check(exact.count == 4 && exact.notes[1].degree == 1 && p->isMicrotonalMode(),
+    check(exact.count == 4 && exact.notes[1].pitch == 1 && p->isMicrotonalMode(),
           "micro host-state round trip");
     juce::AudioBuffer<float> audio(2, 128);
     juce::MidiBuffer midi;
@@ -1091,7 +1387,7 @@ void runMicrotonalLabTests(const juce::File& screenshots) {
                 check(noteOns < 4, "conventional MIDI trigger affected micro playback");
                 const double actual =
                     440 * std::exp2((m.getNoteNumber() - 69 + (lastBend - 8192) * 2.0 / 8192) / 12.0);
-                const double expected = microtonal::frequency(exact, exact.notes[size_t(noteOns)].degree);
+                const double expected = microtonal::frequency(exact, exact.notes[size_t(noteOns)].pitch);
                 check(std::abs(1200 * std::log2(actual / expected)) < 0.025,
                       "7-EDO output rounded to semitones or whole cents");
                 ++noteOns;
@@ -1161,12 +1457,28 @@ void runMicrotonalLabTests(const juce::File& screenshots) {
     for (const auto e : midi)
         released |= e.getMessage().isNoteOff() && e.getMessage().getChannel() >= 2;
     check(released, "leaving micro mode left MPE notes sounding");
+    // One bank: the main player sounds the selected 7-EDO phrase on MPE member channels, as chosen,
+    // and a 12-TET phrase on the plain melody channel.
     p->setPreview(true);
     midi.clear();
     p->processBlock(audio, midi);
+    bool tunedMember = false;
     for (const auto e : midi)
-        if (e.getMessage().isNoteOn())
+        tunedMember |= e.getMessage().isNoteOn() && e.getMessage().getChannel() >= 2;
+    check(tunedMember, "the main player ignored the MPE choice for a 7-EDO phrase");
+    composer::Clip western;
+    western.length = 4;
+    western.notes[size_t(western.count++)] = {0.0, 1.0, 60, 100};
+    p->setClip(p->selectedIndex(), western);
+    midi.clear();
+    p->processBlock(audio, midi);
+    bool plain = false;
+    for (const auto e : midi)
+        if (e.getMessage().isNoteOn()) {
+            plain = true;
             check(e.getMessage().getChannel() == 1, "melody output stayed microtonal");
+        }
+    check(plain, "the 12-TET phrase did not play after the 7-EDO phrase");
 
     restore(*p, saved);
     midi.clear();
@@ -1225,28 +1537,28 @@ void runMicrotonalLabTests(const juce::File& screenshots) {
     restore(*p, saved);
     const auto validState = state(*p);
     auto bad = validState.createCopy();
-    bad.getChildWithName("MicrotonalWorkspace")
-        .getChildWithName("Sequence")
-        .getChildWithName("Degree")
-        .setProperty("degree", 9999, nullptr);
+    clipNode(bad, int(bad.getProperty("selected"))).getChildWithName("PitchSpace").setProperty("divisions", 9999, nullptr);
     restore(*p, bad);
     check(state(*p).isEquivalentTo(validState), "invalid micro state partially replaced the document");
+    // A version-1 workspace (one sequence, no bank) from before the single bank migrates into slot 0.
     auto laboratory = validState.createCopy();
+    laboratory.setProperty("version", 8, nullptr);
     auto workspaceV1 = laboratory.getChildWithName("MicrotonalWorkspace");
     workspaceV1.setProperty("version", 1, nullptr);
-    for (const char* child : {"Variations", "Chords", "ChordSettings"})
-        workspaceV1.removeChild(workspaceV1.getChildWithName(child), nullptr);
-    workspaceV1.removeProperty("selected", nullptr);
+    workspaceV1.setProperty("active", true, nullptr);
+    workspaceV1.removeChild(workspaceV1.getChildWithName("ChordSettings"), nullptr);
+    workspaceV1.addChild(legacyMicroClip(exact, "Sequence"), -1, nullptr);
     restore(*p, laboratory);
+    // The conventional bank of that session held phrases and chords, so it is archived (D3).
     check(p->microtonalSnapshot().selected == 0 &&
               p->microtonalSnapshot().variations[0].count == exact.count &&
-              p->microtonalSnapshot().chords.count == 0,
+              p->microtonalSnapshot().chords.count == 0 && p->hasArchivedBank() && p->customHarmonyText().isEmpty(),
           "version-1 laboratory did not migrate into the variation bank");
     auto legacy = validState.createCopy();
     legacy.removeChild(legacy.getChildWithName("MicrotonalWorkspace"), nullptr);
     restore(*p, legacy);
-    check(!p->isMicrotonalMode() && p->microtonalSnapshot().clip.count == 0,
-          "legacy session inherited micro workspace");
+    check(!p->isMicrotonalMode() && p->microtonalSnapshot().settings.population == microtonal::Settings{}.population,
+          "legacy session inherited micro workspace settings");
 
     // Exercise the embedded third tab, controls, translation and snapshots at both supported sizes.
     restore(*p, saved);

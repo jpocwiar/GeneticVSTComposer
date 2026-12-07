@@ -66,7 +66,7 @@ struct MicrotonalComposerPanel::Impl {
         int top() const {
             int result = impl.clip.tuning.divisions;
             for (int i = 0; i < impl.clip.count; ++i)
-                result = std::max(result, impl.clip.notes[size_t(i)].degree);
+                result = std::max(result, impl.clip.notes[size_t(i)].pitch);
             return result + 1;
         }
         juce::Rectangle<float> noteBounds(int index, int highest) const {
@@ -74,7 +74,7 @@ struct MicrotonalComposerPanel::Impl {
             const auto& n = impl.clip.notes[size_t(index)];
             const float lane = area.getHeight() / (highest + 1);
             return {area.getX() + float(n.start / impl.clip.length) * area.getWidth(),
-                    area.getBottom() - (n.degree + 1) * lane,
+                    area.getBottom() - (n.pitch + 1) * lane,
                     std::max(3.0f, float(n.duration / impl.clip.length) * area.getWidth()),
                     std::max(2.0f, lane - 1)};
         }
@@ -734,7 +734,7 @@ struct MicrotonalComposerPanel::Impl {
             return;
         }
         roll.selected = std::clamp(roll.selected, 0, clip.count - 1);
-        const int d = clip.notes[size_t(roll.selected)].degree;
+        const int d = clip.notes[size_t(roll.selected)].pitch;
         const double centValue = microtonal::cents(clip.tuning, d);
         const auto match = microtonal::approximateRatio(centValue);
         juce::String notation;
@@ -1098,7 +1098,7 @@ void MicrotonalComposerPanel::refreshDisplay() {
         p.workspace.clip.baseHz == p.settings.baseHz &&
         std::all_of(p.workspace.clip.notes.begin(), p.workspace.clip.notes.begin() + p.workspace.clip.count,
                     [&](const microtonal::Event& n) {
-                        return n.locked || n.degree <= p.settings.tuning.divisions * p.settings.octaves;
+                        return n.locked || n.pitch <= p.settings.tuning.divisions * p.settings.octaves;
                     });
     p.evolve.setEnabled(!busy && compatible);
     p.evolve.setTooltip(

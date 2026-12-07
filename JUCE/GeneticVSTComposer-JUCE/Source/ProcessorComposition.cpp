@@ -71,6 +71,10 @@ std::shared_ptr<const composer::CreativeContext> Processor::creativeContextLocke
 void Processor::generateCreativeBank(bool evolve) {
     {
         std::lock_guard<std::mutex> lock(documentMutex);
+        if (evolve && !bank[size_t(selected.load())].standardTuning()) {
+            assignStatusLocked(otherTuningMessage);
+            return;
+        }
         if (!composition.enabled) {
             pushHistoryLocked();
             composition.enabled = true;
@@ -125,6 +129,8 @@ juce::Result Processor::captureMotif(double start, double end) {
     const auto& source = bank[size_t(selected.load())];
     if (draftActive)
         return juce::Result::fail("Keep or discard the preview before capturing a motif.");
+    if (!source.standardTuning())
+        return juce::Result::fail(otherTuningMessage);
     if (!std::isfinite(start) || !std::isfinite(end) || start < 0 || end > source.length || end <= start)
         return juce::Result::fail("Select a time range containing your motif.");
     auto hook = source;
@@ -170,6 +176,8 @@ juce::Result Processor::developSelectedMotif(int action) {
     auto& source = bank[size_t(selected.load())];
     if (!source.count)
         return juce::Result::fail("Select a melody with notes first.");
+    if (!source.standardTuning())
+        return juce::Result::fail(otherTuningMessage);
     s.creative = creativeContextLocked();
     if (pendingRegion.enabled && pendingRegion.slot == selected.load()) {
         s.regionOnly = true;
@@ -198,6 +206,8 @@ juce::Result Processor::preferVariation(int preferred, int other) {
     std::lock_guard<std::mutex> lock(documentMutex);
     if (!bank[size_t(preferred)].count || !bank[size_t(other)].count)
         return juce::Result::fail("Both comparison variations need notes.");
+    if (!bank[size_t(preferred)].standardTuning() || !bank[size_t(other)].standardTuning())
+        return juce::Result::fail(otherTuningMessage);
     cancelled.store(true);
     pushHistoryLocked();
     composition.enabled = true;
@@ -254,6 +264,8 @@ juce::Result Processor::createComposition() {
     const auto& source = bank[size_t(selected.load())];
     if (!source.count)
         return juce::Result::fail("Select a melody with notes first.");
+    if (!source.standardTuning())
+        return juce::Result::fail(otherTuningMessage);
     std::vector<CompositionSection> sections;
     const char* names[]{"A — Theme", "A' — Development", "B — Contrast", "A'' — Return"};
     const int actions[]{0, 0, 2, 3};
@@ -301,6 +313,8 @@ juce::Result Processor::addCompositionSection() {
     section.melody = bank[size_t(selected.load())];
     if (!section.melody.count)
         return juce::Result::fail("Select a melody with notes to add as a section.");
+    if (!section.melody.standardTuning())
+        return juce::Result::fail(otherTuningMessage);
     section.melody.favourite = false;
     section.harmony = sectionHarmony(customHarmony, section.melody.length);
     if (customHarmony.count && !section.harmony.count)
@@ -424,6 +438,8 @@ juce::Result Processor::setCompositionSectionClip(int index, composer::Clip clip
     if (index < 0 || index >= int(composition.sections.size()))
         return juce::Result::fail("Select a section first.");
     const auto& old = composition.sections[size_t(index)].melody;
+    if (!clip.standardTuning())
+        return juce::Result::fail(otherTuningMessage);
     if (clip.length != old.length || clip.numerator != old.numerator || clip.denominator != old.denominator)
         return juce::Result::fail("Change section length with its Length control.");
     cancelled.store(true);
@@ -484,6 +500,8 @@ juce::Result Processor::generateAiIdeas() {
             return juce::Result::fail("Keep or discard the preview before generating AI ideas.");
         if (std::all_of(bank.begin(), bank.end(), [](const composer::Clip& c) { return c.favourite; }))
             return juce::Result::fail("Unpin a variation to receive new AI ideas.");
+        if (!bank[size_t(selected.load())].standardTuning())
+            return juce::Result::fail(otherTuningMessage);
     }
     if (busy.exchange(true))
         return juce::Result::fail("A search is already running. Cancel it or wait for completion.");

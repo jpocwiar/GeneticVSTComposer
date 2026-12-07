@@ -140,7 +140,7 @@ Shift-klik lub L: zablokuj / odblokuj nutę.
 Delete / prawy klik: usuń odblokowaną nutę, gdy Edit notes jest włączone.
 Kółko myszy nad piano rollem: przewijaj wysokości.
 
-Skróty odtwarzania nie działają podczas wpisywania tekstu. Zapisz jako... zachowuje pełny bank, akordy, ustawienia, obszar Mikrotonowe oraz sekcje, motyw, referencje i wyuczone preferencje Komponuj jako nazwany preset. Kliknij nazwę presetu (lub Presety banków...) na górnym pasku, aby wybrać zapisany bank. Ctrl/Cmd+S aktualizuje bieżący preset, a Ctrl/Cmd+Shift+S zapisuje kolejną wersję. Zapis pod zajętą nazwą wymaga potwierdzenia zastąpienia. Otwórz... wczytuje dotychczasowe pliki .genetic; Zapisz jako... dodaje je do biblioteki. Menu presetów zawiera też Eksportuj plik banku... i Otwórz folder presetów. Fabryczne Punkty startowe... zmieniają tylko ustawienia generowania. Pełny stan i nazwa presetu są również zapisywane z projektem DAW. Tymczasowy podgląd należy wcześniej zachować przez Keep preview.
+Skróty odtwarzania nie działają podczas wpisywania tekstu. Zapisz jako... zachowuje pełny bank, akordy, ustawienia, ustawienia systemów strojenia oraz sekcje, motyw, referencje i wyuczone preferencje Komponuj jako nazwany preset. Kliknij nazwę presetu (lub Presety banków...) na górnym pasku, aby wybrać zapisany bank. Ctrl/Cmd+S aktualizuje bieżący preset, a Ctrl/Cmd+Shift+S zapisuje kolejną wersję. Zapis pod zajętą nazwą wymaga potwierdzenia zastąpienia. Otwórz... wczytuje dotychczasowe pliki .genetic; Zapisz jako... dodaje je do biblioteki. Menu presetów zawiera też Eksportuj plik banku... i Otwórz folder presetów. Fabryczne Punkty startowe... zmieniają tylko ustawienia generowania. Pełny stan i nazwa presetu są również zapisywane z projektem DAW. Tymczasowy podgląd należy wcześniej zachować przez Keep preview.
 
 ## 9. Mikrotony
 MIKROTONY (OPCJONALNIE)
@@ -159,9 +159,11 @@ Przeciągnięcie wykresu i Export zapisują odpowiednie komunikaty stroju. Odsł
 
 MELODIA I AKORDY W INNYM STROJU
 
-Otwórz Mikrotonowe albo wybierz Komponuj w EDO lub proporcjach w panelu Strój / MIDI. W menu Strój / punkt wyjścia wybierz 19-EDO / siedem stopni skali. Reguła Stopnie skali prowadzi melodię po sąsiednich dźwiękach palety i buduje akordy co drugi stopień. Na karcie Akordy wybierz Nowe akordy + melodia, a potem Graj razem. Żeby usłyszeć inny rodzaj harmonii, wybierz 4:5:6:7 i wygeneruj kolejną parę. Szereg harmoniczny szuka wspólnego tonu podstawowego i jego alikwotów.
+Bank ma dwanaście wariantów, a każdy wariant zachowuje system strojenia, w którym powstał. Menu System na górze wybiera tylko system następnego generowania: 12-TET pokazuje karty Melodia, Akordy i Komponuj, a każdy inny strój własną stronę kompozytora. Istniejące frazy nigdy nie zmieniają systemu. Pady podpisują system frazy w innym stroju, a piano roll rysuje ją na wysokości, na której brzmi. Odtwarzanie, A/B, pętla zaznaczenia, pady 48–59 i nagrywanie z klawiatury działają w każdym systemie. Klawisze od 60 w górę przesuwają frazę o kroki jej stroju: klawisz 60 + k to k kroków, a w stroju z proporcji fraza mnoży się przez proporcję stopnia k. Narzędzia czytające stopnie skali 12-TET, np. dopasowanie akordów, adaptacja, edycje fragmentu, kształtowanie, rodzina riffu, bas, partie i Komponuj, działają na frazach 12-TET, a przy frazie w innym stroju wyświetlają komunikat. Sesja z wcześniejszej wersji może trzymać drugi bank w archiwum. Pasek pod górnym rzędem oferuje wtedy Zamień i Usuń, a Cofnij odwraca każdą z tych zmian.
 
-Strój, stopnie i regułę możesz zmieniać oddzielnie. W EDO wybierz pięć lub siedem stopni z kolejnych kwint. Możesz też wpisać własne stopnie w polu Używane stopnie, np. 0 3 6 8 11 14 17 w 19-EDO, i kliknąć Użyj stopni. Puste pole udostępnia cały strój. Te ustawienia dotyczą następnej generacji. Aby zagrać znany motyw w wybranym stroju, wybierz jego wariant na głównej karcie Melodia. W Mikrotonowych kliknij Kopiuj melodię do wariantu. Kopia zachowuje początki, długości, akcenty i blokady. Wysokości trafiają na najbliższe dostępne stopnie w wybranym rejestrze. Użyj Cofnij, żeby odzyskać poprzednią zawartość miejsca.
+Wybierz 19-EDO w menu System albo Komponuj w EDO lub proporcjach w panelu Strój / MIDI. W menu Strój / punkt wyjścia wybierz 19-EDO / siedem stopni skali. Reguła Stopnie skali prowadzi melodię po sąsiednich dźwiękach palety i buduje akordy co drugi stopień. Na karcie Akordy wybierz Nowe akordy + melodia, a potem Graj razem. Żeby usłyszeć inny rodzaj harmonii, wybierz 4:5:6:7 i wygeneruj kolejną parę. Szereg harmoniczny szuka wspólnego tonu podstawowego i jego alikwotów.
+
+Strój, stopnie i regułę możesz zmieniać oddzielnie. W EDO wybierz pięć lub siedem stopni z kolejnych kwint. Możesz też wpisać własne stopnie w polu Używane stopnie, np. 0 3 6 8 11 14 17 w 19-EDO, i kliknąć Użyj stopni. Puste pole udostępnia cały strój. Te ustawienia dotyczą następnej generacji. Aby zagrać znany motyw w wybranym stroju, wybierz jego wariant na głównej karcie Melodia. Wybierz inny strój w menu System i kliknij Kopiuj melodię do wariantu. Kopia zachowuje początki, długości, akcenty i blokady. Wysokości trafiają na najbliższe dostępne stopnie w wybranym rejestrze. Użyj Cofnij, żeby odzyskać poprzednią zawartość miejsca.
 
 Otwórz kartę Na żywo z dwunastoma padami. Graj melodię uruchamia wybrany wariant, a Graj akordy odtwarza wspólną sekwencję akordów. Wybierz Graj razem, a potem inny pad, żeby usłyszeć nową melodię nad tymi samymi akordami. Gdy grasz same akordy, pady są nieaktywne. Podczas odsłuchu możesz przechodzić między kartami Na żywo, Melodia i Akordy. Ponowne kliknięcie aktywnego przycisku odtwarzania zatrzymuje odsłuch. Przy włączonej synchronizacji następny start DAW wznawia odtwarzanie.
 
@@ -214,7 +216,7 @@ Length ma też 3, 6, 12 i 16 taktów. Nazwy akordów obejmują m7b5, dim7, 6, m6
 ## 12. Komponuj: motywy i sekcje
 OD WŁASNEGO POMYSŁU DO KOMPOZYCJI
 
-Komponuj to czwarta główna karta. Pomysły, Sekcje oraz Kontekst / AI korzystają z konwencjonalnego banku Melody. Niezależna karta Mikrotonowe zachowuje własny obszar EDO i proporcji stroju.
+Komponuj to trzecia główna karta. Pomysły, Sekcje oraz Kontekst / AI pracują na frazach 12-TET. W innym systemie karta Komponuj jest niedostępna, a frazy tego systemu zostają w tym samym banku.
 
 POMYSŁY
 

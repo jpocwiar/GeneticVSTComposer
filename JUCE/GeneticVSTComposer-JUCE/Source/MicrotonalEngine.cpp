@@ -91,23 +91,6 @@ bool setGrouping(Settings& s, const std::string& text, std::string& error) {
     error.clear();
     return true;
 }
-bool valid(const Tuning& t) {
-    if (t.divisions < 2 || t.divisions > maxDegrees)
-        return false;
-    if (!t.rational)
-        return true;
-    double previous = 0;
-    for (int i = 0; i < t.divisions; ++i) {
-        const auto r = t.ratios[size_t(i)];
-        if (r.numerator < 1 || r.denominator < 1 || r.numerator > 4096 || r.denominator > 4096)
-            return false;
-        const double value = double(r.numerator) / r.denominator;
-        if (value < 1 || value >= 2 || value <= previous || (i == 0 && value != 1))
-            return false;
-        previous = value;
-    }
-    return true;
-}
 bool valid(const Settings& s) {
     auto unit = [](double v) { return std::isfinite(v) && v >= 0 && v <= 1; };
     if (s.grammar < PitchGrammar::ratioAffinity || s.grammar > PitchGrammar::harmonicSeries)
@@ -203,8 +186,8 @@ bool valid(const Clip& c) {
         const auto& n = c.notes[size_t(i)];
         if (!std::isfinite(n.start) || !std::isfinite(n.duration) || n.start < 0 ||
             (i > 0 && n.start < c.notes[size_t(i - 1)].start) || (!c.polyphonic && n.start < end - 1e-9) ||
-            n.duration < 0.001 || n.start + n.duration > c.length + 1e-9 || n.degree < 0 ||
-            n.degree > c.tuning.divisions * 3 || n.velocity < 1 || n.velocity > 127)
+            n.duration < 0.001 || n.start + n.duration > c.length + 1e-9 || n.pitch < 0 ||
+            n.pitch > c.tuning.divisions * 3 || n.velocity < 1 || n.velocity > 127)
             return false;
         if (c.polyphonic) {
             const auto voice = std::find_if(voiceEnds.begin(), voiceEnds.end(),
@@ -217,104 +200,7 @@ bool valid(const Clip& c) {
     }
     return true;
 }
-bool sameTuning(const Tuning& a, const Tuning& b) {
-    if (a.rational != b.rational || a.divisions != b.divisions)
-        return false;
-    if (a.rational)
-        for (int i = 0; i < a.divisions; ++i)
-            if (a.ratios[size_t(i)].numerator != b.ratios[size_t(i)].numerator ||
-                a.ratios[size_t(i)].denominator != b.ratios[size_t(i)].denominator)
-                return false;
-    return true;
-}
-bool parseRatios(const std::string& text, Tuning& result, std::string& error) {
-    Tuning t;
-    t.rational = true;
-    t.divisions = 0;
-    std::istringstream input(text);
-    std::string token;
-    while (input >> token) {
-        std::istringstream pair(token);
-        Ratio r;
-        char slash = 0;
-        if (!(pair >> r.numerator >> slash >> r.denominator) || slash != '/' ||
-            pair.peek() != std::char_traits<char>::eof() || r.numerator < 1 || r.denominator < 1 ||
-            r.numerator > 4096 || r.denominator > 4096 || t.divisions >= maxDegrees) {
-            error = "Use fractions such as 1/1 9/8 5/4 4/3 3/2 5/3 15/8.";
-            return false;
-        }
-        const int divisor = std::gcd(r.numerator, r.denominator);
-        r.numerator /= divisor;
-        r.denominator /= divisor;
-        t.ratios[size_t(t.divisions++)] = r;
-    }
-    if (!valid(t)) {
-        error = "Enter 2-72 increasing ratios, starting at 1/1 and below 2/1 (the octave repeats).";
-        return false;
-    }
-    result = t;
-    error.clear();
-    return true;
-}
-std::string ratioText(const Tuning& t) {
-    std::ostringstream out;
-    for (int i = 0; i < t.divisions; ++i) {
-        if (i)
-            out << ' ';
-        out << t.ratios[size_t(i)].numerator << '/' << t.ratios[size_t(i)].denominator;
-    }
-    return out.str();
-}
-double cents(const Tuning& t, int degree) {
-    if (!valid(t))
-        return 0;
-    if (!t.rational)
-        return degree * 1200.0 / t.divisions;
-    const int octave = int(std::floor(double(degree) / t.divisions));
-    const int index = degree - octave * t.divisions;
-    const auto r = t.ratios[size_t(index)];
-    return octave * 1200.0 + 1200.0 * std::log2(double(r.numerator) / r.denominator);
-}
-double frequency(const Clip& c, int degree) {
-    return c.baseHz * std::exp2(cents(c.tuning, degree) / 1200.0);
-}
-RatioMatch approximateRatio(double interval) {
-    RatioMatch best;
-    if (!std::isfinite(interval))
-        return best;
-    struct Candidate {
-        Ratio ratio;
-        double cents, simplicity, penalty;
-    };
-    static const auto candidates = [] {
-        std::vector<Candidate> result;
-        for (int q = 1; q <= 16; ++q)
-            for (int p = q; p <= q * 2; ++p) {
-                if (std::gcd(p, q) != 1)
-                    continue;
-                const double simplicity = 1.0 / (1.0 + std::log2(double(p) * q));
-                result.push_back({{p, q}, 1200.0 * std::log2(double(p) / q), simplicity,
-                                  -2.0 * 35.0 * 35.0 * std::log(simplicity)});
-            }
-        return result;
-    }();
-    const double folded = std::fmod(std::abs(interval), 1200.0);
-    // Minimize the negative log of the Gaussian affinity. Only the winner needs an exponential.
-    double bestCost = std::numeric_limits<double>::infinity();
-    for (const auto& candidate : candidates) {
-        double error = folded - candidate.cents;
-        if (error > 600.0) error -= 1200.0;
-        if (error < -600.0) error += 1200.0;
-        const double cost = candidate.penalty + error * error;
-        if (cost < bestCost) {
-            bestCost = cost;
-            best = {candidate.ratio, error, candidate.simplicity, 0.0};
-        }
-    }
-    const double deviation = best.errorCents / 35.0;
-    best.affinity = best.simplicity * std::exp(-0.5 * deviation * deviation);
-    return best;
-}
+double frequency(const Clip& c, int degree) { return pitch::frequency(c.tuning, c.baseHz, degree); }
 namespace {
 int paletteDegree(const Settings& s, int degree) {
     if (s.paletteCount == 0)
@@ -392,7 +278,7 @@ struct PitchVocabulary {
         const int slots = std::min(chordSlots, end - begin);
         std::pair<int, double> best{0, -1.};
         for (int i = begin; i < end; ++i) {
-            const int root = c.notes[size_t(i)].degree % n;
+            const int root = c.notes[size_t(i)].pitch % n;
             if (s.grammar == PitchGrammar::scaleSteps && rank[size_t(root)] < 0)
                 continue;
             double sum = 0;
@@ -400,7 +286,7 @@ struct PitchVocabulary {
                 double found = 0;
                 const int expected = chordDegree(root, slot);
                 for (int j = begin; j < end; ++j) {
-                    const int d = c.notes[size_t(j)].degree % n;
+                    const int d = c.notes[size_t(j)].pitch % n;
                     const double fit = s.grammar == PitchGrammar::harmonicSeries
                                            ? partialFits[size_t(root * n + d)][size_t(slot)]
                                            : double(d == expected);
@@ -494,8 +380,8 @@ struct Objective {
         int unique = 0, repeats = 0;
         double motion = 0, harmony = 0;
         for (int i = 0; i < c.count; ++i) {
-            const int d = c.notes[size_t(i)].degree;
-            const int next = c.notes[size_t((i + 1) % c.count)].degree;
+            const int d = c.notes[size_t(i)].pitch;
+            const int next = c.notes[size_t((i + 1) % c.count)].pitch;
             const double distance = std::abs(heights[size_t(next)] - heights[size_t(d)]);
             const double affinityScore = 0.75 * intervalAffinity(c, d, next) + 0.25 * affinity[size_t(d)];
             if (s.grammar == PitchGrammar::ratioAffinity)
@@ -506,7 +392,7 @@ struct Objective {
             for (int j = chord.end; j > chord.begin;) {
                 const auto& tone = this->harmony->notes[size_t(--j)];
                 if (chord.time < tone.start + tone.duration) {
-                    sounding += intervalAffinity(c, d, tone.degree);
+                    sounding += intervalAffinity(c, d, tone.pitch);
                     ++voices;
                 }
             }
@@ -527,7 +413,7 @@ struct Objective {
         out.harmonicity = harmony / c.count;
         out.variety = std::exp(-std::abs(unique - targetVariety) / std::max(1.0, targetVariety));
         out.movement = std::exp(-4.0 * std::abs(motion / c.count - (0.04 + 0.65 * s.motion)));
-        const int first = c.notes[0].degree, last = c.notes[size_t(c.count - 1)].degree;
+        const int first = c.notes[0].pitch, last = c.notes[size_t(c.count - 1)].pitch;
         out.closure =
             0.5 * intervalAffinity(c, first, last) + 0.5 * (last % c.tuning.divisions == 0 ? 1.0 : 0.0);
         out.total = 60 * s.consonance * out.harmonicity + 30 * out.variety + 25 * out.movement +
@@ -600,7 +486,7 @@ Clip generate(const Settings& s, const Clip* parent, const std::atomic<bool>& ca
             const double local = std::fmod(n.start, cell);
             for (int j = 0; j < i && c.notes[size_t(j)].start < cell; ++j)
                 if (std::abs(c.notes[size_t(j)].start - local) < 1e-7) {
-                    n.degree = c.notes[size_t(j)].degree;
+                    n.pitch = c.notes[size_t(j)].pitch;
                     break;
                 }
         }
@@ -610,10 +496,10 @@ Clip generate(const Settings& s, const Clip* parent, const std::atomic<bool>& ca
             if (!c.notes[size_t(i)].locked && unit() < amount) {
                 auto& n = c.notes[size_t(i)];
                 const int radius = std::max(1, int(s.tuning.divisions * (0.1 + s.motion * 0.65)));
-                n.degree = s.mode == 1     ? 0
+                n.pitch = s.mode == 1     ? 0
                            : unit() < 0.12 ? integer(top + 1)
-                                           : std::clamp(n.degree + integer(radius * 2 + 1) - radius, 0, top);
-                n.degree = paletteDegree(s, n.degree);
+                                           : std::clamp(n.pitch + integer(radius * 2 + 1) - radius, 0, top);
+                n.pitch = paletteDegree(s, n.pitch);
                 n.velocity = 78 + integer(35);
             }
         architecture(c);
@@ -655,7 +541,7 @@ Clip generate(const Settings& s, const Clip* parent, const std::atomic<bool>& ca
             return 0;
         const auto& vocabulary = objective.vocabulary;
         if (s.grammar == PitchGrammar::scaleSteps && index > 0 && unit() < 0.8) {
-            const int previous = paletteDegree(s, c.notes[size_t(index - 1)].degree);
+            const int previous = paletteDegree(s, c.notes[size_t(index - 1)].pitch);
             const int rank = previous / vocabulary.n * vocabulary.size +
                              vocabulary.rank[size_t(previous % vocabulary.n)];
             const int stride = unit() < s.motion * 0.5 ? 2 : 1;
@@ -705,11 +591,11 @@ Clip generate(const Settings& s, const Clip* parent, const std::atomic<bool>& ca
     auto assess = [&](Individual& item) {
         for (int i = 0; i < item.clip.count; ++i)
             if (!item.clip.notes[size_t(i)].locked)
-                item.clip.notes[size_t(i)].degree = paletteDegree(s, item.clip.notes[size_t(i)].degree);
+                item.clip.notes[size_t(i)].pitch = paletteDegree(s, item.clip.notes[size_t(i)].pitch);
         if (s.mode == 1)
             for (int i = 0; i < item.clip.count; ++i)
                 if (!item.clip.notes[size_t(i)].locked)
-                    item.clip.notes[size_t(i)].degree = 0;
+                    item.clip.notes[size_t(i)].pitch = 0;
         item.score = objective.score(item.clip);
         ++stats.evaluations;
     };
@@ -775,7 +661,7 @@ Clip generate(const Settings& s, const Clip* parent, const std::atomic<bool>& ca
             if (unit() < s.crossover && mate.count > 0)
                 for (int j = split; j < child.clip.count; ++j)
                     if (!child.clip.notes[size_t(j)].locked && s.mode != 1)
-                        child.clip.notes[size_t(j)].degree = mate.notes[size_t(j % mate.count)].degree;
+                        child.clip.notes[size_t(j)].pitch = mate.notes[size_t(j % mate.count)].pitch;
             mutate(child.clip, s.mutation);
             assess(child);
         }
@@ -828,8 +714,8 @@ double musicalSimilarity(const Clip& a, const Clip& b) {
     for (int i = 0; i < samples; ++i) {
         const auto& x = a.notes[size_t(i * (a.count - 1) / std::max(1, samples - 1))];
         const auto& y = b.notes[size_t(i * (b.count - 1) / std::max(1, samples - 1))];
-        const double contour = std::abs((cents(a.tuning, x.degree) - cents(a.tuning, a.notes[0].degree)) -
-                                        (cents(b.tuning, y.degree) - cents(b.tuning, b.notes[0].degree))) / 600.0;
+        const double contour = std::abs((cents(a.tuning, x.pitch) - cents(a.tuning, a.notes[0].pitch)) -
+                                        (cents(b.tuning, y.pitch) - cents(b.tuning, b.notes[0].pitch))) / 600.0;
         distance += std::min(2.0, contour) + 4 * std::abs(x.start / a.length - y.start / b.length) +
                     std::abs(x.duration / a.length - y.duration / b.length);
     }
@@ -859,25 +745,25 @@ struct ChordObjective {
             const int tones = end - begin;
             double mean = 0;
             for (int i = begin; i < end; ++i) {
-                const int d = c.notes[size_t(i)].degree;
+                const int d = c.notes[size_t(i)].pitch;
                 classes[size_t(d % c.tuning.divisions)] = true;
                 mean += intervals.heights[size_t(d)];
                 for (int j = i + 1; j < end; ++j) {
-                    affinity += intervals.intervalAffinity(c, d, c.notes[size_t(j)].degree);
+                    affinity += intervals.intervalAffinity(c, d, c.notes[size_t(j)].pitch);
                     const double distance =
-                        intervals.heights[size_t(c.notes[size_t(j)].degree)] - intervals.heights[size_t(d)];
+                        intervals.heights[size_t(c.notes[size_t(j)].pitch)] - intervals.heights[size_t(d)];
                     closePairs += std::max(0.0, (90.0 - distance) / 90.0);
                     ++pairs;
                 }
                 if (previous >= 0) {
-                    const int old = c.notes[size_t(previous + std::min(i - begin, previousCount - 1))].degree;
+                    const int old = c.notes[size_t(previous + std::min(i - begin, previousCount - 1))].pitch;
                     movement +=
                         std::abs(intervals.heights[size_t(d)] - intervals.heights[size_t(old)]) / 1200.0;
                 }
             }
             registerCost += std::abs(mean / tones / 1200.0 - s.octaves * (0.25 + 0.5 * cs.brightness));
-            const double span = (intervals.heights[size_t(c.notes[size_t(end - 1)].degree)] -
-                                 intervals.heights[size_t(c.notes[size_t(begin)].degree)]) /
+            const double span = (intervals.heights[size_t(c.notes[size_t(end - 1)].pitch)] -
+                                 intervals.heights[size_t(c.notes[size_t(begin)].pitch)]) /
                                 1200.0;
             const double spanTarget = cs.voicing == 0   ? 0.45 + 0.4 * cs.colour
                                       : cs.voicing == 1 ? 1.0 + 0.8 * cs.colour
@@ -886,7 +772,7 @@ struct ChordObjective {
             if (previous >= 0) {
                 bool changed = previousCount != tones;
                 for (int i = 0; i < std::min(previousCount, tones); ++i)
-                    changed |= c.notes[size_t(previous + i)].degree != c.notes[size_t(begin + i)].degree;
+                    changed |= c.notes[size_t(previous + i)].pitch != c.notes[size_t(begin + i)].pitch;
                 changes += changed;
             }
             previous = begin;
@@ -904,9 +790,9 @@ struct ChordObjective {
         const double movementTarget = 0.02 + (cs.voicing == 2 ? 0.15 : 0.6) * cs.originality;
         result.movement =
             std::exp(-3 * std::abs(movement / std::max(1, c.count - previousCount) - movementTarget));
-        const int last = c.notes[size_t(previous)].degree;
+        const int last = c.notes[size_t(previous)].pitch;
         result.closure = cs.resolve ? (last % c.tuning.divisions == 0 ? 1.0 : 0.0)
-                                    : intervals.intervalAffinity(c, c.notes[0].degree, last);
+                                    : intervals.intervalAffinity(c, c.notes[0].pitch, last);
         result.total = (50 + 50 * s.consonance) * result.harmonicity + 30 * result.variety +
                        24 * result.movement + 15 * result.closure - 15 * registerCost / groups -
                        (20 - 12 * cs.colour) * closePairs / std::max(1, pairs) - 12 * spanCost / groups;
@@ -969,7 +855,7 @@ Clip generateChords(const Settings& s, const ChordSettings& cs, const std::atomi
         std::array<bool, maxDegrees> classes{};
         for (int v = 0; v < voices; ++v) {
             auto& n = c.notes[size_t(begin + v)];
-            n.degree = std::clamp(n.degree, 0, top);
+            n.pitch = std::clamp(n.pitch, 0, top);
             if (s.paletteCount > 0) {
                 int best = -1;
                 double distance = 1e9;
@@ -979,30 +865,30 @@ Clip generateChords(const Settings& s, const ChordSettings& cs, const std::atomi
                         continue;
                     const double delta = s.tuning.rational
                         ? std::abs(objective.intervals.heights[size_t(candidate)] -
-                                   objective.intervals.heights[size_t(n.degree)])
-                        : std::abs(candidate - n.degree);
+                                   objective.intervals.heights[size_t(n.pitch)])
+                        : std::abs(candidate - n.pitch);
                     if (delta < distance) {
                         best = candidate;
                         distance = delta;
                     }
                 }
-                n.degree = best;
+                n.pitch = best;
             } else
-                while (used[size_t(n.degree)] ||
-                       (voices <= s.tuning.divisions && classes[size_t(n.degree % s.tuning.divisions)]))
-                    n.degree = (n.degree + 1) % (top + 1);
-            used[size_t(n.degree)] = true;
-            classes[size_t(n.degree % s.tuning.divisions)] = true;
+                while (used[size_t(n.pitch)] ||
+                       (voices <= s.tuning.divisions && classes[size_t(n.pitch % s.tuning.divisions)]))
+                    n.pitch = (n.pitch + 1) % (top + 1);
+            used[size_t(n.pitch)] = true;
+            classes[size_t(n.pitch % s.tuning.divisions)] = true;
         }
         if (cs.resolve && begin + voices == c.count && !used[0]) {
             int target = begin;
             for (int v = 0; v < voices; ++v)
-                if (c.notes[size_t(begin + v)].degree % s.tuning.divisions == 0)
+                if (c.notes[size_t(begin + v)].pitch % s.tuning.divisions == 0)
                     target = begin + v;
-            c.notes[size_t(target)].degree = 0;
+            c.notes[size_t(target)].pitch = 0;
         }
         std::sort(c.notes.begin() + begin, c.notes.begin() + begin + voices,
-                  [](const Event& a, const Event& b) { return a.degree < b.degree; });
+                  [](const Event& a, const Event& b) { return a.pitch < b.pitch; });
     };
     struct Individual {
         Clip clip;
@@ -1029,12 +915,12 @@ Clip generateChords(const Settings& s, const ChordSettings& cs, const std::atomi
                     int degree = placedRoot + (tone - localRoot + s.tuning.divisions) % s.tuning.divisions;
                     if (degree > top)
                         degree -= s.tuning.divisions;
-                    individual.clip.notes[size_t(begin + v)].degree = degree;
+                    individual.clip.notes[size_t(begin + v)].pitch = degree;
                     continue;
                 }
                 const int span =
                     cs.voicing == 0 ? std::min(top - root + 1, s.tuning.divisions + 1) : top - root + 1;
-                individual.clip.notes[size_t(begin + v)].degree = root + integer(span);
+                individual.clip.notes[size_t(begin + v)].pitch = root + integer(span);
             }
             repairChord(individual.clip, begin);
         }
@@ -1070,10 +956,10 @@ Clip generateChords(const Settings& s, const ChordSettings& cs, const std::atomi
             const int split = integer(int(cells.size())) * voices;
             for (int n = 0; n < child.clip.count; ++n) {
                 if (n >= split && unitRandom() < s.crossover)
-                    child.clip.notes[size_t(n)].degree = mate.notes[size_t(n)].degree;
+                    child.clip.notes[size_t(n)].pitch = mate.notes[size_t(n)].pitch;
                 if (unitRandom() < s.mutation) {
                     const int radius = std::max(1, int(s.tuning.divisions * (0.1 + cs.originality * 0.7)));
-                    child.clip.notes[size_t(n)].degree += integer(radius * 2 + 1) - radius;
+                    child.clip.notes[size_t(n)].pitch += integer(radius * 2 + 1) - radius;
                 }
             }
             for (int begin = 0; begin < child.clip.count; begin += voices)
@@ -1103,8 +989,8 @@ Clip revoiceChords(const Clip& original, const Settings& s, const ChordSettings&
             ++end;
         std::array<bool, maxDegrees * 3 + 1> used{};
         for (int v = 0; v < end - begin; ++v) {
-            const int pitchClass = original.notes[size_t(begin + v)].degree % n;
-            int best = original.notes[size_t(begin + v)].degree;
+            const int pitchClass = original.notes[size_t(begin + v)].pitch % n;
+            int best = original.notes[size_t(begin + v)].pitch;
             double cost = 1e9;
             const double centre = cs.voicing == 1 ? range * (v % 2 == 0 ? 0.3 : 0.8)
                                   : cs.voicing == 2 && hasPrevious && v < 6
@@ -1119,13 +1005,13 @@ Clip revoiceChords(const Clip& original, const Settings& s, const ChordSettings&
             }
             if (cost == 1e9)
                 return {};
-            result.notes[size_t(begin + v)].degree = best;
+            result.notes[size_t(begin + v)].pitch = best;
             used[size_t(best)] = true;
         }
         std::sort(result.notes.begin() + begin, result.notes.begin() + end,
-                  [](const Event& a, const Event& b) { return a.degree < b.degree; });
+                  [](const Event& a, const Event& b) { return a.pitch < b.pitch; });
         for (int v = 0; v < std::min(6, end - begin); ++v)
-            previous[size_t(v)] = cents(result.tuning, result.notes[size_t(begin + v)].degree);
+            previous[size_t(v)] = cents(result.tuning, result.notes[size_t(begin + v)].pitch);
         hasPrevious = true;
         begin = end;
     }
@@ -1167,7 +1053,7 @@ Clip combine(const Clip& melody, const Clip& chords, std::string* error) {
             }
     std::stable_sort(result.notes.begin(), result.notes.begin() + result.count,
                      [](const Event& a, const Event& b) {
-                         return a.start < b.start || (a.start == b.start && a.degree < b.degree);
+                         return a.start < b.start || (a.start == b.start && a.pitch < b.pitch);
                      });
     // Unison melody/chord voices may intentionally overlap; the playback voices own independent channels.
     if (!valid(result))

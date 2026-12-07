@@ -59,6 +59,10 @@ void Processor::generatePhraseLayer(int track) {
             assignStatusLocked("Choose a saved melody variation first.");
             return;
         }
+        if (!bank[slot].standardTuning()) {
+            assignStatusLocked(otherTuningMessage);
+            return;
+        }
         if (busy.exchange(true))
             return;
         job.parent = bank[slot];

@@ -23,11 +23,11 @@ class MicrotonalVariationPad : public juce::TextButton {
         notes.clear();
         if (live && count > 0) {
             auto bounds = std::minmax_element(clip.notes.begin(), clip.notes.begin() + count,
-                                              [](const auto& a, const auto& b) { return a.degree < b.degree; });
-            const int low = bounds.first->degree, high = bounds.second->degree;
+                                              [](const auto& a, const auto& b) { return a.pitch < b.pitch; });
+            const int low = bounds.first->pitch, high = bounds.second->pitch;
             for (int i = 0; i < count; ++i) {
                 const auto& n = clip.notes[size_t(i)];
-                const float y = low == high ? 0.5f : float(high - n.degree) / float(high - low);
+                const float y = low == high ? 0.5f : float(high - n.pitch) / float(high - low);
                 notes.addRectangle(float(n.start / clip.length), y * 0.90f,
                                    float(n.duration / clip.length), 0.10f);
             }

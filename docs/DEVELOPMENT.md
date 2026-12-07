@@ -100,9 +100,9 @@ State schema **5** stores the new parameters and the existing exact document, in
 - For schemas before 5 with custom harmony, restore `snap` as OFF to preserve the former audible behavior, which silently bypassed Fit. Sessions without custom harmony retain their saved Fit setting.
 - Missing parameters receive defaults instead of retaining values from the previously open session. Schema 3 harmony receives a reconstructed voicing; schemas 4–5 restore exact saved voicings. Schema 2 has no custom harmony.
 
-## Independent microtonal workspace
+## Tuning systems
 
-The third main tab has Melody/Chords views, its own twelve-slot bank, chord sequence, pitch domain, fitness and Undo/Redo. It reuses the conventional rhythm search and shared meter/grouping helpers while evolving microtonal degrees and generating polyphonic chords with separate objectives. Extension version 2 reads version 1 laboratory sessions. See [representation, fitness, transport and validation](MICROTONAL_LAB.md). CTest adds `microtonal_engine` and `microtonal_lab` to the existing suites, covering odd meters, rhythm locks, polyphony with shared MIDI keys, bank pins, chord workflows and isolation from conventional parameters/data.
+The System menu in the header chooses the tuning of the next generation; 12-TET shows the Western pages and any other tuning the microtonal module's page. All systems share one twelve-slot bank, one chord sequence and one undo history; each clip keeps its own tuning. The module reuses the conventional rhythm search and shared meter/grouping helpers while evolving degrees and generating polyphonic chords with separate objectives. Theory modules are in `TheoryModule.h`. See [tuning systems, representation, fitness, transport and validation](SYSTEMS.md) and the staged plan in [TUNING_SYSTEMS_PLAN_PL.md](TUNING_SYSTEMS_PLAN_PL.md). CTest adds `microtonal_engine` and `microtonal_lab` to the existing suites, covering odd meters, rhythm locks, polyphony with shared MIDI keys, bank pins, chord workflows and isolation from conventional parameters/data.
 
 ## Tests
 
@@ -115,6 +115,9 @@ ctest --test-dir build -C Release --output-on-failure
 ```
 
 These are coverage descriptions, not a final 2.5 release-validation record.
+
+- **Golden references** pin the output of the engines and the plugin bit for bit. `golden_tests` compares 129 engine cases with `tests/golden/windows-msvc-x64.txt`. `plugin_tests golden-plugin tests/golden` loads the session fixtures in `tests/fixtures/sessions` and compares 145 document, playback and export hashes with `tests/golden/plugin-windows-msvc-x64.txt`. It also checks that saving a loaded fixture twice gives identical bytes. Both references exist only for Windows/MSVC x64, so other platforms skip them (exit code 77). After an intended change, check that the `CHANGED` list names only the expected cases. Then record the new reference with `plugin_tests golden-plugin <repo>/tests/golden --write`, or `golden_tests <dir> --write` for the engine reference.
+- `tests/TheoryModuleTests.cpp` (CTest `theory_modules`) checks the module registry and routing, each module's feature list, and that every module call equals the direct engine call.
 
 - `tests/EngineTests.cpp` and `tests/SearchTests.cpp` cover valid pitches/timing, deterministic seeds, scale snapping across keys, exact locked events, protected rhythm, odd meters and short clips, custom harmony, cancellation, malformed notes, full search budgets, evaluation/crossover counts and elite preservation. Compatibility tests for the legacy tuning helpers remain separate from the current generation contract.
 - `tests/MusicalArchitectureTests.cpp` checks cent-aware interval costs and octave-sized leaps, the last-to-first loop interval, changed fitness when only cents change, resolution constraints, microtonal candidates actually reaching evaluation, exact winner fitness after final selection, seed determinism, OFF/lock semantics, and independence from the legacy amount parameter. It also checks repeated Riff cells, Motif return/contrast, Melody contour and the actual influence of Dynamics, Valence, Arousal and Weirdness. Detailed rules are in [GA_ARCHITECTURE.md](GA_ARCHITECTURE.md).

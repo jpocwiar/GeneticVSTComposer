@@ -598,5 +598,5 @@ Więcej szczegółów technicznych:
 
 - [GA_ARCHITECTURE.md](GA_ARCHITECTURE.md): chromosom, operatory, tabele kosztów (po polsku);
 - [DEVELOPMENT.md](DEVELOPMENT.md): architektura wtyczki i historia zmian;
-- [COMPOSING.md](COMPOSING.md), [MICROTONAL_LAB.md](MICROTONAL_LAB.md), [PRACTICAL_CONTROLS.md](PRACTICAL_CONTROLS.md), [AI_MIDI.md](AI_MIDI.md): opisy poszczególnych modułów;
+- [COMPOSING.md](COMPOSING.md), [SYSTEMS.md](SYSTEMS.md), [PRACTICAL_CONTROLS.md](PRACTICAL_CONTROLS.md), [AI_MIDI.md](AI_MIDI.md): opisy poszczególnych modułów;
 - [STUDIO_ONE_PL.md](STUDIO_ONE_PL.md): instalacja i praca w Studio One.
