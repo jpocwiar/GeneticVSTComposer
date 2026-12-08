@@ -171,7 +171,7 @@ void makeFixtures(const juce::File& directory) {
         p.prepareToPlay(sampleRate, blockSize);
         auto s = p.microtonalSnapshot().settings;
         std::string error;
-        check(microtonal::parseRatios("1/1 9/8 5/4 4/3 3/2 5/3 15/8", s.tuning, error), error);
+        check(pitch::parseRatios("1/1 9/8 5/4 4/3 3/2 5/3 15/8", s.tuning, error), error);
         // The rule of sessions before stage 1; new sessions start with "Scale and tonic".
         s.grammar = microtonal::PitchGrammar::ratioAffinity;
         s.population = 24;

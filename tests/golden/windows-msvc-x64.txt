@@ -129,6 +129,14 @@ micro/rules/just-ratios-all 026d5ff8e15e7552
 micro/rules/just-ratios-custom 472ff03b76a8559a
 micro/rules/just-steps-all 8ffafe5cacb3aa3c
 micro/rules/just-steps-custom e4167a85b9ff7182
+micro/scale-tonic/12edo-major-d 3a0ec7b7d5e444a7
+micro/scale-tonic/13edo-oneirotonic 3515435b82521d76
+micro/scale-tonic/17edo-major 2586bd18f38717c5
+micro/scale-tonic/19edo-major 9db1da5317432488
+micro/scale-tonic/22edo-pajara 3e8181b8beda44f8
+micro/scale-tonic/31edo-major-d cbd72476bdbae1fc
+micro/scale-tonic/53edo-5limit 97c32791c83b5fc9
+micro/scale-tonic/just-diatonic-d 5f5794e762e35a74
 micro/tuning1 a4974e004c619636
 micro/tuning2 5c815d644130324a
 micro/tuning3 01efee96144f849c

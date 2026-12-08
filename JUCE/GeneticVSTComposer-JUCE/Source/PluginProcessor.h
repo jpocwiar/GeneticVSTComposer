@@ -703,7 +703,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     int microChannel = 0;
     void allMicroOff(int sample, juce::MidiBuffer&);
     void releaseMicroVoice(int index, int sample, juce::MidiBuffer&);
-    void startMicroVoice(const microtonal::Clip&, const microtonal::Event&, int sourceIndex, int sample,
+    void startMicroVoice(const microtonal::Clip&, const composer::Note&, int sourceIndex, int sample,
                          juce::MidiBuffer&);
     Voice bassVoice;
     int bassMidiNote = -1, nextBass = 0, lastBassMode = 0;

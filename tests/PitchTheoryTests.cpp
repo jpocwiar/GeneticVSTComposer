@@ -159,7 +159,7 @@ void names() {
     check(pitch::noteName(pitch::edo(13), c3, 5) == "5", "13-EDO uses degree numbers");
     microtonal::Settings just;
     std::string error;
-    check(microtonal::parseRatios("1/1 9/8 5/4 4/3 3/2 5/3 15/8", just.tuning, error), error);
+    check(pitch::parseRatios("1/1 9/8 5/4 4/3 3/2 5/3 15/8", just.tuning, error), error);
     check(pitch::noteName(just.tuning, c3, 9) == "5/4", "ratio tunings name ratios");
     // A tonic on ^C spells its scale with ups rather than enharmonic letters.
     check(pitch::noteName(pitch::edo(31), c3, 11, 1, false) == "^E", "^C major third");
@@ -277,7 +277,7 @@ void chords() {
     check(steps(shape(pitch::edo(53), 0, "maj")) == std::vector<int>{0, 17, 31}, "53-EDO major");
     microtonal::Settings just;
     std::string error;
-    check(microtonal::parseRatios("1/1 9/8 5/4 4/3 3/2 5/3 15/8", just.tuning, error), error);
+    check(pitch::parseRatios("1/1 9/8 5/4 4/3 3/2 5/3 15/8", just.tuning, error), error);
     const auto major = pitch::identifyChord(just.tuning, {0, 2, 4});
     check(major.root == 0 && pitch::chordTemplates()[size_t(major.type)].id == std::string("maj") &&
               major.errorCents < 1e-6,

@@ -268,7 +268,7 @@ Kryterium: testy UI zaktualizowane i zielone. Zrzuty ekranu przeglądasz Ty.
 - Dokumentacja: `MICROTONAL_LAB.md` zamienia się w `SYSTEMS.md`. Aktualizacja `SYSTEM_OVERVIEW_PL.md`, `README.md` i `DEVELOPMENT.md`.
 - pluginval na poziomie 10 i build CI na obu platformach.
 
-**Stan po kroku 7 (częściowo):** `MICROTONAL_LAB.md` to teraz `SYSTEMS.md`, z opisem jednego banku, schematu 9, migracji i D7. Odnośniki w `README.md`, `DEVELOPMENT.md` i `SYSTEM_OVERVIEW_PL.md` są poprawione. `DEVELOPMENT.md` opisuje wzorce golden i ich ponowne nagrywanie. Usunięty martwy `microClipState`. **Nie zrobione:** usunięcie typów `microtonal::` (zostają aliasy na `composer::Clip`) i drugiego odtwarzacza, bo nadal obsługuje duet w innym stroju; pluginval; build CI na macOS i Linux. Wzorce golden istnieją tylko dla Windows/MSVC, a zadanie TSan w CI buduje tylko `engine_tests` i `plugin_tests`.
+**Stan po kroku 7 (częściowo):** `MICROTONAL_LAB.md` to teraz `SYSTEMS.md`, z opisem jednego banku, schematu 9, migracji i D7. Odnośniki w `README.md`, `DEVELOPMENT.md` i `SYSTEM_OVERVIEW_PL.md` są poprawione. `DEVELOPMENT.md` opisuje wzorce golden i ich ponowne nagrywanie. Usunięty martwy `microClipState`. **Nie zrobione:** usunięcie typów `microtonal::` (zostają aliasy na `composer::Clip`; aliasy usunął krok 8 etapu 1, zostaje tylko `microtonal::Clip` z domyślnymi wartościami) i drugiego odtwarzacza, bo nadal obsługuje duet w innym stroju; pluginval; build CI na macOS i Linux. Wzorce golden istnieją tylko dla Windows/MSVC, a zadanie TSan w CI buduje tylko `engine_tests` i `plugin_tests`.
 
 ## Co zmienia się dla użytkownika
 

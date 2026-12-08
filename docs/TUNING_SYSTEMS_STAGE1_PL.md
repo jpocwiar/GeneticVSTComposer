@@ -1,6 +1,6 @@
 # Systemy strojenia: plan etapu 1 (moduł ogólny)
 
-Status: **przyjęty 8 grudnia 2026, w realizacji**. Punkt wyjścia: etap 0 zapisany w commicie `f8d76c2` na gałęzi `new_version`. Plan etapu 0: [TUNING_SYSTEMS_PLAN_PL.md](TUNING_SYSTEMS_PLAN_PL.md).
+Status: **przyjęty i zakończony 8 grudnia 2026** (bez opcjonalnego kroku 7, patrz niżej). Punkt wyjścia: etap 0 zapisany w commicie `f8d76c2` na gałęzi `new_version`. Plan etapu 0: [TUNING_SYSTEMS_PLAN_PL.md](TUNING_SYSTEMS_PLAN_PL.md).
 
 ## Stan realizacji
 
@@ -10,10 +10,11 @@ Status: **przyjęty 8 grudnia 2026, w realizacji**. Punkt wyjścia: etap 0 zapis
 | 1. Teoria stroju | zrobiony, bez odczytu nazwy z powrotem na stopień (przechodzi do kroku 6) |
 | 2. Moduł ogólny | zrobiony |
 | 3. Tonika i skale | zrobiony |
-| 4. Reguła „Skala i tonika” | kod i testy gotowe; czeka na odsłuch A–H, strojenie wag i zapis wzorców reguły 3 |
-| 5. Akordy przybliżane przez strój | kod i testy gotowe; czeka na odsłuch B–F. 53-EDO: wybrana możliwość 2 (skale 5-limitowe) |
-| 6. Nazwy wszędzie i teksty | zrobiony; zrzuty w `images/` i nazwy w 19-, 24-, 31- i 53-EDO czekają na Twój przegląd |
-| 7–8 | do zrobienia |
+| 4. Reguła „Skala i tonika” | zrobiony; wagi sprzed odsłuchu, wzorce reguły 3 zapisane |
+| 5. Akordy przybliżane przez strój | zrobiony; 53-EDO: możliwość 2 (skale 5-limitowe), próg 20 c bez zmian |
+| 6. Nazwy wszędzie i teksty | zrobiony |
+| 7. Strój z generatora | nie robiony: średniotonowe ¼ i ⅓ przecinka z planu są w 31- i 19-EDO z dokładnością do 1,2 c |
+| 8. Sprzątanie | zrobiony, poza pluginval (do uruchomienia ręcznie) |
 
 Różnice wobec planu, które wyszły w trakcie:
 
@@ -103,6 +104,26 @@ Różnice wobec planu, które wyszły w trakcie:
 - **Teksty kroku 6:** przewodnik (rozdział 9, EN i PL), `README.md`, `SYSTEMS.md`, `SYSTEM_OVERVIEW_PL.md`, `PRACTICAL_CONTROLS.md`. Dochodzą tłumaczenia dwóch komunikatów wyboru skali i podpowiedzi *Fit to scale*, która w obu językach była dotąd po angielsku. Podpowiedzi samej rolki (`PianoRoll`) były po angielsku już przed etapem 1 i tak zostają.
 - **Zrzuty:** `images/ui-tuned-melody.png` i `ui-tuned-chords.png` w obu rozmiarach (31-EDO, d-moll na Melodii, D-dur na Akordach) oraz nowy `ui-microtonal-controls.png` (Melodia po polsku). `plugin_tests microtonal-lab <katalog>` robi je razem z resztą zrzutów; generacja do zrzutów działa tylko wtedy, gdy katalog jest podany, i jest cofana.
 - **Zestaw odsłuchowy** jest wygenerowany od nowa po kroku 6 (`plugin_tests listening <katalog>`): E gra teraz w skali durowej 5-limitowej.
+- **Zamknięcie bez odsłuchu (kroki 4 i 5).** Etap zamykamy bez odsłuchu zestawu A–H. Wagi reguły 3 i preferencje akordów zostają takie, jak w tabelach wyżej, a próg D14 zostaje na 20 c. Wzorce reguły 3 są w `golden_tests` jako `micro/scale-tonic/…`: osiem przypadków zestawu A–H, każdy z melodią, oceną z częściami harmoniczności, akordami z etykietami, melodią na akordach i revoice. Jeśli odsłuch coś zmieni, wagi stroi się jak każdą zamierzoną zmianę: zmieniają się tylko te wzorce, a wzorce reguł 0–2 muszą zostać.
+- **Krok 7 nie jest robiony.** Stroje, które miał dodać, różnią się od dostępnych EDO (z menu albo jako własne EDO) mniej, niż da się usłyszeć:
+
+  | Temperacja | kwinta | EDO | kwinta EDO | różnica kwinty | różnica dźwięku 6 kwint od toniki |
+  | --- | --- | --- | --- | --- | --- |
+  | średniotonowa ¼ przecinka | 696,58 c | 31 | 696,77 c | 0,20 c | 1,2 c |
+  | średniotonowa ⅓ przecinka | 694,79 c | 19 | 694,74 c | 0,05 c | 0,3 c |
+  | średniotonowa ⅕ przecinka | 697,65 c | 43 | 697,67 c | 0,02 c | 0,1 c |
+  | średniotonowa 2/7 przecinka | 695,81 c | 50 | 696,00 c | 0,19 c | 1,1 c |
+
+  Dwunastodźwiękowa średniotonowa z wilkiem to w 31-EDO Własne stopnie z łańcucha od E♭ do G♯. Nowy rodzaj `pitch::Tuning` zmieniłby format stanu (starsze wersje nie wczytałyby sesji) i rozgałęzienia `rational` w około 50 miejscach, a niczego słyszalnego by nie dodał. Wraca, jeśli będzie potrzebny dowolny generator, np. z tradycji w etapie 2.
+- **Krok 8.**
+  - Aliasy `microtonal::` na typy i funkcje stroju (`Tuning`, `Ratio`, `RatioMatch`, `cents`, `parseRatios`, `ratioText`, `sameTuning`, `approximateRatio`, `valid`, `maxDegrees`) i `microtonal::Event` są usunięte. Kod używa `pitch::` i `composer::Note`. Zostaje `microtonal::Clip`, bo to nie alias: niesie domyślne wartości dawnego banku mikrotonowego (7-EDO od C3, siatka ósemkowa), na których opiera się odczyt starych sesji.
+  - `MicrotonalEngine` zostaje pod tą nazwą i w przestrzeni `microtonal`. Zmiana na `GeneralEngine` dotknęłaby około 380 miejsc w 25 plikach bez zmiany działania. Moduł nazywa się `general`, a `SYSTEMS.md` mówi, że jego silnikiem jest `MicrotonalEngine`.
+  - `SYSTEMS.md` opisuje moduł ogólny, a `DEVELOPMENT.md` opisuje `PitchTheory`, `pitch_theory_tests`, zestaw odsłuchowy i wzorce reguły 3 (167 przypadków silnika, 145 wtyczki).
+  - **pluginval nie jest uruchomiony.** Zabezpieczenie sesji nie pozwoliło uruchomić pobranego `pluginval.exe`. Komenda do uruchomienia ręcznie:
+
+    ```sh
+    pluginval.exe --strictness-level 10 --validate "build/GeneticComposer_artefacts/Release/VST3/Genetic Composer.vst3"
+    ```
 - **Do obejrzenia przy strojeniu wag.** Przy 16 taktach GA reguł 1 i 3 prawie nie poprawia populacji startowej: reguła 1 z 85,35 do 85,35, reguła 3 z 81,7 do 82,8. Przy 4 taktach poprawa jest wyraźna (88 → 98). Reguła 1 zachowuje się tak samo przed etapem 1.
 
 ## Kontekst
@@ -319,7 +340,7 @@ Kryterium: wzorce silnika i wtyczki bez zmian. Fixtures i presety z Dokumentów 
 Odsłuch: A, G i H z obecną regułą. Po zmianie toniki fraza kończy się na nowej tonice. W G inny tryb ma inne wielkości interwałów.
 Kryterium: wzorce bez zmian przy tonice 0; testy toniki (zamknięcie, `resolve`, *Fit to scale*) i UI (wybór skali zmienia paletę, zapis i odczyt).
 
-### Krok 4: reguła „Skala i tonika” (L) *(kod gotowy, czeka na odsłuch)*
+### Krok 4: reguła „Skala i tonika” (L) *(zrobiony)*
 
 - Tabela HE i stabilność stopni od toniki w `Objective`, liczone raz na strój jak dzisiejsze `affinity`. Wagi z D13.
 - Akordy w tej regule do kroku 5: dzisiejszy dobór z co drugiego stopnia skali, oceniany przez HE.
@@ -330,7 +351,7 @@ Kryterium: wzorce bez zmian przy tonice 0; testy toniki (zamknięcie, `resolve`,
 Odsłuch: A–H, wersje „dziś” i „etap 1”. Oczekiwane: wyraźny środek tonalny, frazy domykają się na tonice, mniej przypadkowych skoków. H nie może brzmieć gorzej niż prosta melodia w 12-TET. Wagi stroimy po odsłuchu, przed krokiem 5.
 Kryterium: wzorce starych reguł bez zmian. Wzorce nowej reguły zapisane po zaakceptowaniu odsłuchu.
 
-### Krok 5: akordy przybliżane przez strój (L) *(kod gotowy, czeka na odsłuch)*
+### Krok 5: akordy przybliżane przez strój (L) *(zrobiony)*
 
 - `generateChords` w nowej regule: prymy ze stopni skali, typy ze słownika D14 ważone konsonansem HE i Kolorem. Voicing, oryginalność, jasność i rytm harmoniczny działają jak dziś.
 - `chordFit` w nowej regule dopasowuje akord do szablonów zamiast do stosu co drugiego stopnia. Melodia na akordach używa dźwięków akordu.
@@ -340,7 +361,7 @@ Kryterium: wzorce starych reguł bez zmian. Wzorce nowej reguły zapisane po zaa
 Odsłuch: B, C, D, E i F w duecie z melodią. B: septymy naturalne bez dudnień. D: inny charakter niż dur i moll, ale spójny. F: rezerwa brzmi jak dziś. 19-EDO z 4:5:6:7 rozstrzyga, czy próg 20 c zostaje.
 Kryterium: każdy akord z silnika ma etykietę zgodną ze swoimi dźwiękami, wzorce.
 
-### Krok 6: nazwy wszędzie i teksty (M) *(zrobiony; zrzuty i nazwy do przeglądu)*
+### Krok 6: nazwy wszędzie i teksty (M) *(zrobiony)*
 
 - PianoRoll: wiersze i nuty z nazwami (D11), wiersze skali podświetlone, nagłówek klikniętej nuty z nazwą, stopniem, centami, Hz i proporcją.
 - Podpis transpozycji D7 z nazwą interwału.
@@ -350,7 +371,7 @@ Kryterium: każdy akord z silnika ma etykietę zgodną ze swoimi dźwiękami, wz
 Przegląd: zrzuty i nazwy w 19-, 24-, 31- i 53-EDO przeglądasz Ty.
 Kryterium: testy UI zielone, komplet tłumaczeń.
 
-### Krok 7 (opcjonalny, D15): strój z generatora (M)
+### Krok 7 (opcjonalny, D15): strój z generatora (M) *(nie robiony, patrz Stan realizacji)*
 
 - `pitch::Tuning` dostaje rodzaj „generator”: okres, generator w centach i liczbę dźwięków, np. 12 albo 19 z łańcucha.
 - „Inne stroje…”: średniotonowa ¼ i ⅓ przecinka oraz własny generator.
@@ -359,7 +380,7 @@ Kryterium: testy UI zielone, komplet tłumaczeń.
 
 Odsłuch: średniotonowa ¼ przecinka z diatoniką i akordami 4:5:6 obok 31-EDO.
 
-### Krok 8: sprzątanie (S)
+### Krok 8: sprzątanie (S) *(zrobiony, poza pluginval)*
 
 - Usunięcie aliasów `microtonal::` (zaległe z kroku 7 etapu 0) i ewentualnie zmiana nazwy `MicrotonalEngine` na `GeneralEngine`.
 - `SYSTEMS.md` opisuje moduł ogólny, a `DEVELOPMENT.md` opisuje `PitchTheory` i zestaw odsłuchowy.

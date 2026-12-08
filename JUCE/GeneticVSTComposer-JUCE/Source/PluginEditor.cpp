@@ -1862,7 +1862,7 @@ void Editor::syncTuningControls() {
     if (!degreeEntry.hasKeyboardFocus(true))
         degreeEntry.setText(juce::String(microtonal::degreePaletteText(s)), false);
     if (s.tuning.rational && !ratiosEntry.hasKeyboardFocus(true))
-        ratiosEntry.setText(juce::String(microtonal::ratioText(s.tuning)), false);
+        ratiosEntry.setText(juce::String(pitch::ratioText(s.tuning)), false);
     divisions.setValue(s.tuning.divisions, juce::dontSendNotification);
     octaves.setValue(s.octaves, juce::dontSendNotification);
     baseHz.setValue(s.baseHz, juce::dontSendNotification);
@@ -1919,7 +1919,7 @@ void Editor::chooseTuningPreset() {
     std::string error;
     // Leaving exact ratios keeps the last applied ratios for the way back, not an unfinished edit.
     if (s.tuning.rational && id != 102)
-        ratiosEntry.setText(juce::String(microtonal::ratioText(s.tuning)), false);
+        ratiosEntry.setText(juce::String(pitch::ratioText(s.tuning)), false);
     // Starting points bring their own palette on degree 0.
     if (id == 201 || id == 202) {
         s.tuning = pitch::edo(id == 201 ? 19 : 31);
@@ -1929,7 +1929,7 @@ void Editor::chooseTuningPreset() {
         if (id == 201)
             microtonal::setGeneratedPalette(s, 7, error);
     } else if (id == 203 || id == 204) {
-        if (!microtonal::parseRatios(id == 203 ? "1/1 9/8 5/4 4/3 3/2 5/3 15/8" : "1/1 5/4 3/2 7/4", s.tuning, error))
+        if (!pitch::parseRatios(id == 203 ? "1/1 9/8 5/4 4/3 3/2 5/3 15/8" : "1/1 5/4 3/2 7/4", s.tuning, error))
             return;
         s.paletteCount = 0;
         s.tonic = 0;
@@ -1939,7 +1939,7 @@ void Editor::chooseTuningPreset() {
             return;
         // Exact ratios start from the ratios last shown here.
         auto next = s.tuning;
-        if (!microtonal::parseRatios(ratiosEntry.getText().toStdString(), next, error)) {
+        if (!pitch::parseRatios(ratiosEntry.getText().toStdString(), next, error)) {
             processor.setStatus("Invalid ratios: start at 1/1; use increasing fractions below 2/1.");
             syncTuningControls();
             refresh();
@@ -1963,12 +1963,12 @@ void Editor::applyRatioText() {
     auto s = processor.microtonalSettings();
     auto t = s.tuning;
     std::string error;
-    if (!microtonal::parseRatios(ratiosEntry.getText().toStdString(), t, error)) {
+    if (!pitch::parseRatios(ratiosEntry.getText().toStdString(), t, error)) {
         processor.setStatus("Invalid ratios: start at 1/1; use increasing fractions below 2/1.");
         refresh();
         return;
     }
-    if (!microtonal::sameTuning(s.tuning, t))
+    if (!pitch::sameTuning(s.tuning, t))
         retune(s, t);
     commitTuning(s);
 }

@@ -476,7 +476,7 @@ void microtonalEngine(Recorder& r) {
     for (const auto& c : cases) {
         auto s = microSettings(c.divisions, seed++);
         s.grammar = c.grammar;
-        if (*c.ratios && !microtonal::parseRatios(c.ratios, s.tuning, error))
+        if (*c.ratios && !pitch::parseRatios(c.ratios, s.tuning, error))
             throw std::runtime_error("golden ratios: " + error);
         if (*c.palette && !microtonal::setDegreePalette(s, c.palette, error))
             throw std::runtime_error("golden palette: " + error);
@@ -486,7 +486,7 @@ void microtonalEngine(Recorder& r) {
         s.octaves = 1 + seed % 3;
         s.baseHz = 110.0 + 7.5 * seed;
         Hash h;
-        h.s(microtonal::degreePaletteText(s)).s(microtonal::ratioText(s.tuning));
+        h.s(microtonal::degreePaletteText(s)).s(pitch::ratioText(s.tuning));
         std::vector<microtonal::Clip> alternatives;
         microtonal::Stats stats;
         const auto melody = microtonal::generate(s, nullptr, cancelled,
@@ -500,7 +500,7 @@ void microtonalEngine(Recorder& r) {
         add(h, stats.best);
         add(h, microtonal::evaluate(melody, s));
         for (int d = -3; d < 2 * c.divisions + 3; ++d)
-            h.d(microtonal::cents(s.tuning, d)).d(microtonal::frequency(melody, d));
+            h.d(pitch::cents(s.tuning, d)).d(microtonal::frequency(melody, d));
         for (int n = 0; n < melody.count; ++n) {
             auto performed = s;
             performed.swing = 0.3;
@@ -553,7 +553,7 @@ void microtonalEngine(Recorder& r) {
     }
     Hash ratios;
     for (double c = -1300; c <= 2500; c += 13.7) {
-        const auto m = microtonal::approximateRatio(c);
+        const auto m = pitch::approximateRatio(c);
         ratios.i(m.ratio.numerator).i(m.ratio.denominator).d(m.errorCents).d(m.simplicity).d(m.affinity);
     }
     r.record("micro/ratios", ratios);
@@ -597,7 +597,7 @@ void microtonalRules(Recorder& r) {
                 s.population = 16;
                 s.generations = 12;
                 s.grammar = static_cast<microtonal::PitchGrammar>(grammar);
-                if (*t.ratios && !microtonal::parseRatios(t.ratios, s.tuning, error))
+                if (*t.ratios && !pitch::parseRatios(t.ratios, s.tuning, error))
                     throw std::runtime_error("golden rule ratios: " + error);
                 if (generated && !microtonal::setGeneratedPalette(s, palette[0] - '0', error))
                     throw std::runtime_error("golden rule palette: " + error);
@@ -624,6 +624,81 @@ void microtonalRules(Recorder& r) {
                 }
                 r.record(std::string("micro/rules/") + t.name + "-" + grammars[grammar] + "-" + palette, h);
             }
+}
+
+// Rule 3, "Scale and tonic" (D13), with chords from the templates of D14: the listening cases A-H
+// of stage 1, recorded with the weights described in docs/TUNING_SYSTEMS_STAGE1_PL.md.
+void microtonalScaleTonic(Recorder& r) {
+    std::atomic<bool> cancelled{false};
+    std::string error;
+    struct Case {
+        const char* name;
+        int divisions;
+        const char* ratios;
+        const char* scale;    // catalog id; empty uses `palette`
+        const char* palette;
+        int tonic, voices;
+        double colour;
+    };
+    const Case cases[]{
+        {"19edo-major", 19, "", "western:0", "", 0, 3, 0.45},
+        {"31edo-major-d", 31, "", "western:0", "", 5, 4, 1.0},
+        {"22edo-pajara", 22, "", "", "0 2 4 6 8 11 13 15 17 19", 0, 4, 1.0},
+        {"17edo-major", 17, "", "western:0", "", 0, 3, 0.45},
+        {"53edo-5limit", 53, "", "western5:0", "", 0, 3, 0.45},
+        {"13edo-oneirotonic", 13, "", "", "0 2 4 5 7 9 10 12", 0, 3, 0.45},
+        {"just-diatonic-d", 7, "1/1 9/8 5/4 4/3 3/2 5/3 15/8", "", "", 1, 3, 0.45},
+        {"12edo-major-d", 12, "", "western:0", "", 2, 3, 0.45},
+    };
+    int seed = 70;
+    for (const auto& c : cases) {
+        auto s = microSettings(c.divisions, ++seed);
+        s.population = 16;
+        s.generations = 12;
+        s.grammar = microtonal::PitchGrammar::scaleTonic;
+        if (*c.ratios && !pitch::parseRatios(c.ratios, s.tuning, error))
+            throw std::runtime_error("golden rule 3 ratios: " + error);
+        if (*c.scale) {
+            const auto scale = pitch::findScale(s.tuning, c.scale);
+            if (!scale)
+                throw std::runtime_error(std::string("golden rule 3 scale: ") + c.scale);
+            s.paletteCount = 0;
+            if (int(scale->degrees.size()) < s.tuning.divisions) {
+                std::copy(scale->degrees.begin(), scale->degrees.end(), s.palette.begin());
+                s.paletteCount = int(scale->degrees.size());
+            }
+        }
+        if (*c.palette && !microtonal::setDegreePalette(s, c.palette, error))
+            throw std::runtime_error("golden rule 3 palette: " + error);
+        s.tonic = c.tonic;
+        const auto score = [](Hash& h, const microtonal::Score& value) {
+            add(h, value);
+            h.d(value.consonance).d(value.hierarchy).d(value.scaleMotion).d(value.chordTones);
+        };
+        Hash h;
+        h.s(microtonal::degreePaletteText(s)).i(s.tonic);
+        const auto melody = microtonal::generate(s, nullptr, cancelled);
+        add(h, melody);
+        score(h, microtonal::evaluate(melody, s));
+        microtonal::ChordSettings cs;
+        cs.voices = c.voices;
+        cs.colour = c.colour;
+        h.b(microtonal::usesChordTemplates(s, cs));
+        const auto chords = microtonal::generateChords(s, cs, cancelled);
+        add(h, chords);
+        for (const auto& label : microtonal::chordLabels(chords))
+            h.i(label.root).i(label.type).d(label.errorCents);
+        if (chords.count > 0) {
+            add(h, microtonal::evaluateChords(chords, s, cs));
+            const auto over = microtonal::generate(s, nullptr, cancelled, {}, nullptr, &chords);
+            add(h, over);
+            score(h, microtonal::evaluate(over, s, &chords));
+            auto other = cs;
+            other.voicing = 1;
+            add(h, microtonal::revoiceChords(chords, s, other));
+        }
+        r.record(std::string("micro/scale-tonic/") + c.name, h);
+    }
 }
 
 std::map<std::string, std::string> readReference(const std::string& path) {
@@ -657,6 +732,7 @@ int main(int argc, char** argv) {
         conventionalComposition(r, keep);
         microtonalEngine(r);
         microtonalRules(r);
+        microtonalScaleTonic(r);
         if (write) {
             std::ofstream out(path);
             for (const auto& [name, hash] : r.all())

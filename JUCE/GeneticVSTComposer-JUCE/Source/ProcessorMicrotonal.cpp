@@ -15,7 +15,7 @@ bool sameSearchSettings(const microtonal::Settings& a, const microtonal::Setting
                         s.syncopation, s.space, s.arousal, s.weirdness, s.crossover, s.lockRhythm,
                         s.palette, s.paletteCount, s.grammar, s.tonic);
     };
-    return microtonal::sameTuning(a.tuning, b.tuning) && inputs(a) == inputs(b);
+    return pitch::sameTuning(a.tuning, b.tuning) && inputs(a) == inputs(b);
 }
 microtonal::Clip performedPair(const microtonal::Clip& melody, const microtonal::Clip& chords,
                                const microtonal::Settings& settings, std::string* error = nullptr) {
@@ -26,12 +26,12 @@ microtonal::Clip performedPair(const microtonal::Clip& melody, const microtonal:
 }
 microtonal::Score evaluateMelody(const microtonal::Clip& c, const microtonal::Clip& h,
                                  const microtonal::Settings& settings) {
-    const bool compatible = h.count > 0 && c.baseHz == h.baseHz && microtonal::sameTuning(c.tuning, h.tuning);
+    const bool compatible = h.count > 0 && c.baseHz == h.baseHz && pitch::sameTuning(c.tuning, h.tuning);
     return microtonal::evaluate(c, settings, compatible ? &h : nullptr);
 }
 bool sameSoundingClip(const microtonal::Clip& a, const microtonal::Clip& b) {
     if (a.count != b.count || a.length != b.length || a.baseHz != b.baseHz || a.grid != b.grid ||
-        a.seed != b.seed || a.polyphonic != b.polyphonic || !microtonal::sameTuning(a.tuning, b.tuning))
+        a.seed != b.seed || a.polyphonic != b.polyphonic || !pitch::sameTuning(a.tuning, b.tuning))
         return false;
     for (int i = 0; i < a.count; ++i) {
         const auto& x = a.notes[size_t(i)];
@@ -71,7 +71,7 @@ bool readMicroClip(const juce::ValueTree& state, microtonal::Clip& c) {
         if (!child.hasType("Degree") || c.count >= microtonal::maxEvents)
             return false;
         const double degree = child.getProperty("degree", -1), velocity = child.getProperty("velocity", 0);
-        if (!std::isfinite(degree) || degree < 0 || degree > microtonal::maxDegrees * 3 ||
+        if (!std::isfinite(degree) || degree < 0 || degree > pitch::maxDegrees * 3 ||
             std::floor(degree) != degree || !std::isfinite(velocity) || velocity < 1 || velocity > 127 ||
             std::floor(velocity) != velocity)
             return false;
@@ -294,7 +294,7 @@ juce::Result Processor::copyMelodyToMicrotonal() {
     for (int d = 0; d <= s.octaves * s.tuning.divisions; ++d) {
         if (!s.paletteCount || std::binary_search(s.palette.begin(), s.palette.begin() + s.paletteCount,
                                                   d % s.tuning.divisions))
-            pitches.emplace_back(microtonal::cents(s.tuning, d), d);
+            pitches.emplace_back(pitch::cents(s.tuning, d), d);
     }
     const double concertA = 1200.0 * std::log2(440.0 / s.baseHz);
     for (int i = 0; i < source.count; ++i) {
@@ -587,7 +587,7 @@ void Processor::performMicrotonalSearch(const SearchJob& job) {
             return;
         }
         if (job.microAction == 2 || job.microAction == 3) {
-            if (!microtonal::sameTuning(settings.tuning, chords.tuning))
+            if (!pitch::sameTuning(settings.tuning, chords.tuning))
                 settings.paletteCount = 0;
             settings.tuning = chords.tuning;
             settings.baseHz = chords.baseHz;
@@ -606,7 +606,7 @@ void Processor::performMicrotonalSearch(const SearchJob& job) {
         }
         std::vector<microtonal::Clip> results;
         microtonal::Clip clip;
-        const bool compatible = chords.count > 0 && microtonal::sameTuning(settings.tuning, chords.tuning) &&
+        const bool compatible = chords.count > 0 && pitch::sameTuning(settings.tuning, chords.tuning) &&
                                 settings.baseHz == chords.baseHz;
         if (job.microAction != 1)
             clip = microtonal::generate(
@@ -712,7 +712,7 @@ void Processor::allMicroOff(int sample, juce::MidiBuffer& midi) {
     for (int i = 0; i < 15; ++i)
         releaseMicroVoice(i, sample, midi);
 }
-void Processor::startMicroVoice(const microtonal::Clip& clip, const microtonal::Event& n, int sourceIndex,
+void Processor::startMicroVoice(const microtonal::Clip& clip, const composer::Note& n, int sourceIndex,
                                 int sample, juce::MidiBuffer& midi) {
     int index = 0;
     if (outputMode == 2) {
@@ -1014,7 +1014,7 @@ juce::Result Processor::exportMicrotonalMidi(const juce::File& file, int source)
         0);
     add(juce::MidiMessage::textMetaEvent(1, "MICROTONAL: " +
                                                 (clip.tuning.rational
-                                                     ? juce::String(microtonal::ratioText(clip.tuning))
+                                                     ? juce::String(pitch::ratioText(clip.tuning))
                                                      : juce::String(clip.tuning.divisions) + "-EDO") +
                                                 " baseHz=" + juce::String(clip.baseHz, 10)),
         0);

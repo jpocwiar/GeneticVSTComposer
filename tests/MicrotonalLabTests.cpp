@@ -70,7 +70,7 @@ juce::ValueTree legacyMicroClip(const microtonal::Clip& c, const char* type) {
                                 {"favourite", c.favourite}});
     clip.addChild(juce::ValueTree("PitchSpace", {{"rational", c.tuning.rational},
                                                  {"divisions", c.tuning.divisions},
-                                                 {"ratios", c.tuning.rational ? juce::String(microtonal::ratioText(c.tuning))
+                                                 {"ratios", c.tuning.rational ? juce::String(pitch::ratioText(c.tuning))
                                                                               : juce::String()}}),
                   -1, nullptr);
     for (int i = 0; i < c.count; ++i) {
@@ -129,7 +129,7 @@ void testCopyMelodyToUnequalTuning() {
     settings.baseHz = 220;
     settings.octaves = 2;
     std::string error;
-    check(microtonal::parseRatios("1/1 9/8 5/4 3/2 7/4", settings.tuning, error) &&
+    check(pitch::parseRatios("1/1 9/8 5/4 3/2 7/4", settings.tuning, error) &&
               microtonal::setDegreePalette(settings, "0 2 3", error) && p->setMicrotonalSettings(settings).wasOk(),
           "could not configure unequal tuning for Melody copy");
 
@@ -636,7 +636,7 @@ void testMicrotonalHarmonyWorkflow() {
     await(*p);
     snapshot = p->microtonalSnapshot();
     check(snapshot.chords.length == 10.5 && snapshot.clip.length == 10.5 && snapshot.clip.numerator == 7 &&
-              microtonal::sameTuning(snapshot.clip.tuning, snapshot.chords.tuning),
+              pitch::sameTuning(snapshot.clip.tuning, snapshot.chords.tuning),
           "New chords + melody did not commit a compatible pair");
     p->generateMicrotonalFromChords();
     await(*p);
@@ -872,7 +872,7 @@ void testMicrotonalLiveView(Processor& processor, GeneticVSTComposerJUCEAudioPro
     const auto chords = processor.microtonalSnapshot().chords;
     for (int step = 1; step < composer::slotCount && next < 0; ++step) {
         const auto& candidate = bank[size_t((playing + step) % composer::slotCount)];
-        if (candidate.count > 0 && microtonal::sameTuning(candidate.tuning, chords.tuning))
+        if (candidate.count > 0 && pitch::sameTuning(candidate.tuning, chords.tuning))
             next = (playing + step) % composer::slotCount;
     }
     check(playing >= 0 && next >= 0, "the duet fixture needs a second phrase");
@@ -1829,7 +1829,7 @@ void runMicrotonalLabTests(const juce::File& screenshots) {
     preset->setSelectedId(204, juce::sendNotificationSync);
     editor->refreshDisplay();
     check(rule->getSelectedId() == 3 && ratioEntry->isVisible() && !find(*editor, "tuning-divisions")->isVisible() &&
-              microtonal::ratioText(p->microtonalSnapshot().settings.tuning) == "1/1 5/4 3/2 7/4",
+              pitch::ratioText(p->microtonalSnapshot().settings.tuning) == "1/1 5/4 3/2 7/4",
           "harmonic seventh starting point lost its tuning or rule");
     ratioEntry->setText("1/1 5/");
     preset->setSelectedId(8, juce::sendNotificationSync);

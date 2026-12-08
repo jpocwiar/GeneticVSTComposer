@@ -356,7 +356,7 @@ struct MicrotonalChordPanel::Impl {
             const int id = system.getSelectedId();
             const auto previousTuning = settings.tuning;
             if (previousTuning.rational && id != customRatios)
-                ratios.setText(juce::String(microtonal::ratioText(previousTuning)), false);
+                ratios.setText(juce::String(pitch::ratioText(previousTuning)), false);
             // Starting points bring their own palette on degree 0, as on the Melody page.
             if (id == diatonic19 || id == overtone31) {
                 settings.tuning = pitch::edo(id == diatonic19 ? 19 : 31);
@@ -385,7 +385,7 @@ struct MicrotonalChordPanel::Impl {
                 }
                 scalecontrols::retune(settings, pitch::edo(previousTuning.divisions), scaleId());
             } else if (id >= 2 && id <= 72) {
-                if (!microtonal::sameTuning(previousTuning, pitch::edo(id)))
+                if (!pitch::sameTuning(previousTuning, pitch::edo(id)))
                     scalecontrols::retune(settings, pitch::edo(id), scaleId());
             }
             commit(false);
@@ -514,7 +514,7 @@ struct MicrotonalChordPanel::Impl {
     void apply(bool startingPoint = false) {
         auto t = settings.tuning;
         std::string error;
-        if (!microtonal::parseRatios(ratios.getText().toStdString(), t, error)) {
+        if (!pitch::parseRatios(ratios.getText().toStdString(), t, error)) {
             feedback.setText(tr("Invalid ratios: start at 1/1; use increasing fractions below 2/1.",
                                 "Błędne proporcje: zacznij od 1/1; ułamki muszą rosnąć i być mniejsze od 2/1."),
                              juce::dontSendNotification);
@@ -526,7 +526,7 @@ struct MicrotonalChordPanel::Impl {
         }
         if (startingPoint)
             settings.tuning = t;
-        else if (!microtonal::sameTuning(settings.tuning, t))
+        else if (!pitch::sameTuning(settings.tuning, t))
             scalecontrols::retune(settings, t, scaleId());
         commit(false);
         feedback.setText({}, juce::dontSendNotification);
@@ -541,8 +541,8 @@ struct MicrotonalChordPanel::Impl {
         }
         roll.selected = std::clamp(roll.selected, 0, clip.count - 1);
         const int d = clip.notes[size_t(roll.selected)].pitch;
-        const double centValue = microtonal::cents(clip.tuning, d);
-        const auto match = microtonal::approximateRatio(centValue);
+        const double centValue = pitch::cents(clip.tuning, d);
+        const auto match = pitch::approximateRatio(centValue);
         juce::String notation;
         if (clip.tuning.rational) {
             const auto r = clip.tuning.ratios[size_t(d % clip.tuning.divisions)];
@@ -729,9 +729,9 @@ struct MicrotonalChordPanel::Impl {
                      "Generator premiuje interwały, których częstotliwości mają proste proporcje.");
         subtitle.setText(description, juce::dontSendNotification);
         grammar.setTooltip(description);
-        if (workspace.chords.count && (!microtonal::sameTuning(clip.tuning, settings.tuning) ||
+        if (workspace.chords.count && (!pitch::sameTuning(clip.tuning, settings.tuning) ||
                                        clip.baseHz != settings.baseHz)) {
-            auto tuningName = [this](const microtonal::Tuning& t, double hz) {
+            auto tuningName = [this](const pitch::Tuning& t, double hz) {
                 const auto name = t.rational ? juce::String(t.divisions) + tr(" ratios", " proporcji")
                                              : juce::String(t.divisions) + "-EDO";
                 return name + " / " + juce::String(hz, 2) + " Hz";
@@ -746,7 +746,7 @@ struct MicrotonalChordPanel::Impl {
         if (!degreePalette.hasKeyboardFocus(true))
             degreePalette.setText(juce::String(microtonal::degreePaletteText(settings)), false);
         if (settings.tuning.rational && !ratios.hasKeyboardFocus(true)) {
-            ratios.setText(juce::String(microtonal::ratioText(settings.tuning)), false);
+            ratios.setText(juce::String(pitch::ratioText(settings.tuning)), false);
             ratios.moveCaretToTop(false); // the narrow field starts at 1/1
         }
         ratios.setVisible(settings.tuning.rational);

@@ -99,7 +99,7 @@ inline void add(Hash& h, const std::vector<composer::Clip>& clips) {
     for (const auto& c : clips)
         add(h, c);
 }
-inline void add(Hash& h, const microtonal::Tuning& t) {
+inline void add(Hash& h, const pitch::Tuning& t) {
     h.b(t.rational).i(t.divisions);
     if (t.rational)
         for (int r = 0; r < t.divisions; ++r)

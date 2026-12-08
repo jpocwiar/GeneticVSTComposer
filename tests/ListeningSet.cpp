@@ -27,7 +27,7 @@ void require(bool condition, const std::string& message) {
 void edo(microtonal::Settings& s, int divisions) { s.tuning = pitch::edo(divisions); }
 void ratios(microtonal::Settings& s, const char* text) {
     std::string error;
-    require(microtonal::parseRatios(text, s.tuning, error), std::string("listening ratios: ") + error);
+    require(pitch::parseRatios(text, s.tuning, error), std::string("listening ratios: ") + error);
 }
 void palette(microtonal::Settings& s, const char* degrees) {
     std::string error;
@@ -167,7 +167,7 @@ juce::String renderVariant(const juce::File& directory, const ListeningCase& c, 
     require(p->exportMicrotonalMidi(directory.getChildFile(stem + ".mid"), 2).wasOk(),
             stem.toStdString() + ": cannot export MIDI");
     const auto& used = workspace.settings;
-    return stem + ": " + (used.tuning.rational ? juce::String(microtonal::ratioText(used.tuning))
+    return stem + ": " + (used.tuning.rational ? juce::String(pitch::ratioText(used.tuning))
                                                : juce::String(used.tuning.divisions) + "-EDO") +
            ", tonic " + juce::String(used.tonic) + ", degrees above it [" +
            juce::String(microtonal::degreePaletteText(used)) + "], rule " +

@@ -150,7 +150,7 @@ void microtonalModule() {
         auto& s = request.microtonal;
         s.tuning.divisions = c.divisions;
         if (*c.ratios)
-            check(microtonal::parseRatios(c.ratios, s.tuning, error), "ratios: " + error);
+            check(pitch::parseRatios(c.ratios, s.tuning, error), "ratios: " + error);
         s.grammar = c.grammar;
         s.population = 24;
         s.generations = 20;

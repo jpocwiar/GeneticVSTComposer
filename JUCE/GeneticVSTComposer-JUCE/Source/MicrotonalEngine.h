@@ -11,16 +11,13 @@
 
 // An independent pitch domain. A degree is never a MIDI key or a diatonic pitch class.
 namespace microtonal {
-constexpr int maxDegrees = pitch::maxDegrees, maxEvents = 512, slotCount = 12;
-using pitch::Ratio;
-using pitch::RatioMatch;
-using pitch::Tuning;
+constexpr int maxEvents = 512, slotCount = 12;
 // Rules 0-2 predate stage 1 and keep generating identically. Rule 3, "Scale and tonic" (D13),
 // scores harmonic entropy, the stability of each degree above the tonic, scale-step motion and
 // chord tones on strong beats.
 enum class PitchGrammar { ratioAffinity, scaleSteps, harmonicSeries, scaleTonic };
 struct Settings {
-    Tuning tuning = pitch::edo(7);
+    pitch::Tuning tuning = pitch::edo(7);
     double baseHz = 130.8127826503, beats = 16, tempo = 120;
     double consonance = 0.7, diversity = 0.5, motion = 0.35, density = 0.6, mutation = 0.25;
     int octaves = 2, population = 64, generations = 80;
@@ -37,15 +34,15 @@ struct Settings {
     bool hostMeter = false, evolveEachLoop = false;
     bool midiPads = false;
     // Empty means the complete pitch space; otherwise sorted degrees above the tonic, including 0.
-    std::array<int, maxDegrees> palette{};
+    std::array<int, pitch::maxDegrees> palette{};
     int paletteCount = 0;
     // The degree the scale starts on (D10). Phrases end on it and resolving chords contain it.
     // 0 is degree 0 at baseHz, as before stage 1.
     int tonic = 0;
     PitchGrammar grammar = PitchGrammar::ratioAffinity;
 };
-// One clip type for every tuning system: a note's pitch is a degree of the clip's tuning.
-using Event = composer::Note;
+// One clip type for every tuning system (composer::Clip): a note's pitch is a degree of the clip's
+// tuning. This type only keeps the defaults of the older microtonal bank.
 // The shared clip with this workspace's historical defaults: 7-EDO at C3 on an eighth-note grid.
 struct Clip : composer::Clip {
     Clip() {
@@ -83,7 +80,6 @@ struct Stats {
     double initialBest = 0;
     Score best;
 };
-using pitch::valid;
 bool valid(const Settings&);
 bool valid(const Clip&);
 bool valid(const ChordSettings&);
@@ -94,12 +90,7 @@ bool setDegreePalette(Settings&, const std::string&, std::string& error);
 bool setGeneratedPalette(Settings&, int tones, std::string& error);
 std::string degreePaletteText(const Settings&);
 double musicalSimilarity(const Clip&, const Clip&);
-using pitch::sameTuning;
-using pitch::parseRatios;
-using pitch::ratioText;
-using pitch::cents;
 double frequency(const Clip&, int degree);
-using pitch::approximateRatio;
 Score evaluate(const Clip&, const Settings&, const Clip* harmony = nullptr);
 Clip generate(const Settings&, const Clip* parent, const std::atomic<bool>& cancelled,
               const std::function<void(const Stats&)>& progress = {},
@@ -116,5 +107,5 @@ bool usesChordTemplates(const Settings&, const ChordSettings&);
 // a new voicing keeps the label. type -1 where no template matches.
 std::vector<pitch::ChordLabel> chordLabels(const Clip&);
 Clip combine(const Clip& melody, const Clip& chords, std::string* error = nullptr);
-Event performedEvent(const Clip&, int index, const Settings&);
+composer::Note performedEvent(const Clip&, int index, const Settings&);
 } // namespace microtonal

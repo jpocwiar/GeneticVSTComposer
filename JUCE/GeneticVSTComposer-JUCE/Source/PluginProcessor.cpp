@@ -803,7 +803,7 @@ std::vector<composer::FitnessTerm> Processor::fitnessBreakdown() const {
     request.microtonal.tuning = clip.tuning;
     request.microtonal.baseHz = clip.baseHz;
     const bool sameSystem = chords.count > 0 && chords.baseHz == clip.baseHz &&
-                            microtonal::sameTuning(chords.tuning, clip.tuning);
+                            pitch::sameTuning(chords.tuning, clip.tuning);
     return theory::moduleFor(clip.tuning, clip.baseHz).explain(clip, request, sameSystem ? &chords : nullptr);
 }
 composer::TimeSignature Processor::timeSignature() const {
@@ -1500,9 +1500,9 @@ void Processor::beginMicrotonalSearch(bool evolve, int action) {
         // Evolution works in the system of the phrase it evolves (D3).
         const auto& parent = job.microParent;
         if (evolve && parent.count > 0 && !parent.standardTuning() && pitch::valid(parent.tuning) &&
-            (!microtonal::sameTuning(parent.tuning, job.microSettings.tuning) ||
+            (!pitch::sameTuning(parent.tuning, job.microSettings.tuning) ||
              parent.baseHz != job.microSettings.baseHz)) {
-            if (!microtonal::sameTuning(parent.tuning, job.microSettings.tuning))
+            if (!pitch::sameTuning(parent.tuning, job.microSettings.tuning))
                 job.microSettings.paletteCount = 0;
             job.microSettings.tuning = parent.tuning;
             job.microSettings.baseHz = parent.baseHz;
@@ -1813,7 +1813,7 @@ juce::Result Processor::previewCombination(int rhythm, int pitches, int accents)
     if (bank[rhythm].count == 0 || bank[pitches].count == 0 || bank[accents].count == 0)
         return juce::Result::fail("All three source variations must contain notes.");
     // Timing and accents carry over between systems; degrees mean something only in their own tuning.
-    if (bank[rhythm].baseHz != bank[pitches].baseHz || !microtonal::sameTuning(bank[rhythm].tuning, bank[pitches].tuning))
+    if (bank[rhythm].baseHz != bank[pitches].baseHz || !pitch::sameTuning(bank[rhythm].tuning, bank[pitches].tuning))
         return juce::Result::fail("The rhythm and pitch sources use different tuning systems.");
     draft = composer::combineParts(bank[rhythm], bank[pitches], bank[accents]);
     draft.favourite = bank[selected.load()].favourite;
