@@ -1,9 +1,11 @@
 #include "MicrotonalEngine.h"
+#include "Arpeggio.h"
 #include "ComposerEngine.h"
 #include "PitchTheory.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <random>
 #include <sstream>
@@ -110,7 +112,7 @@ bool valid(const Settings& s) {
            phraseLength(s) >= 0.125 && phraseLength(s) <= 128 &&
            validMeter(s.numerator, s.denominator, s.groups, s.groupCount, s.groupUnit) &&
            (s.division == 8 || s.division == 16 || s.division == 32) && s.phraseType >= 0 &&
-           s.phraseType <= 2 && s.mode >= 0 && s.mode <= 2 && std::isfinite(s.tempo) && s.tempo >= 20 &&
+           s.phraseType <= 3 && s.mode >= 0 && s.mode <= 2 && std::isfinite(s.tempo) && s.tempo >= 20 &&
            s.tempo <= 400 && s.octaves >= 1 && s.octaves <= 3 && s.population >= 8 && s.population <= 512 &&
            s.generations >= 1 && s.generations <= 2000 && unit(s.consonance) && unit(s.diversity) &&
            unit(s.motion) && unit(s.density) && unit(s.mutation) && unit(s.dynamics) && unit(s.syncopation) &&
@@ -574,8 +576,142 @@ struct Objective {
         return out;
     }
 };
+// Arpeggio phrases (phrase type 3, Arpeggio.h) in any tuning. Without chords the arpeggio plays the
+// tonic chord. Scales of up to nine degrees stack every other degree; larger scales, and the
+// complete pitch space of a large tuning, take the degrees nearest 5/4 and 3/2 (and 7/4 from 40%
+// Weirdness) above the root. The harmonic-series rule takes its own partials.
+// The melodic objective (scale steps, motion, variety, closure) describes melodies, and in a large
+// tuning it prefers micro-steps and octaves; an arpeggio is scored by its pattern, the consonance
+// of its successive intervals and of the sounding chord, and its accents.
+struct Arpeggio {
+    const Settings& s;
+    const Objective& objective;
+    arp::Space space;
+    arp::Targets targets;
+    Arpeggio(const Settings& settings, const Objective& o, double length, double grid)
+        : s(settings), objective(o) {
+        const auto& vocabulary = objective.vocabulary;
+        const int n = vocabulary.n, top = n * s.octaves;
+        space.length = length;
+        space.bar = s.numerator * 4.0 / s.denominator;
+        space.grid = grid;
+        space.octave = n;
+        for (int d = 0; d <= top; ++d)
+            if (vocabulary.rank[size_t(d % n)] >= 0)
+                space.scale.push_back(d);
+        const auto tonic = chordTones(s.tonic % n);
+        space.forEachStep([&](double time, int) {
+            std::array<bool, pitch::maxDegrees> tones{};
+            bool sounding = false;
+            if (objective.harmony && objective.harmony->count > 0) {
+                const auto chord = objective.chordAt(time);
+                for (int j = chord.begin; j < chord.end; ++j) {
+                    const auto& tone = objective.harmony->notes[size_t(j)];
+                    if (chord.time < tone.start + tone.duration && tone.pitch >= 0) {
+                        tones[size_t(tone.pitch % n)] = true;
+                        sounding = true;
+                    }
+                }
+            }
+            if (!sounding)
+                tones = tonic;
+            std::vector<int> ladder;
+            for (int d = 0; d <= top; ++d)
+                if (tones[size_t(d % n)])
+                    ladder.push_back(d);
+            space.add(time, std::move(ladder), top / 2);
+        });
+        // As in 12-TET; low Consonance takes the place of Jazziness for scale neighbours.
+        targets.rests = 0.6 * std::max(0.0, s.space - 0.1);
+        targets.onsets = std::clamp(1.0 - targets.rests - 0.4 * std::max(0.0, 0.5 - s.density), 0.3, 1.0);
+        targets.period = 3.0 + 5.0 * s.diversity;
+        targets.turns = 2.0 + std::round(2.0 * s.diversity + 4.0 * s.weirdness);
+        targets.leap = 1.0 + 0.6 * s.motion;
+        targets.span = 2.0 + 2.0 * s.arousal + 3.0 * s.motion;
+        targets.ladder = std::clamp(
+            1.0 - 0.4 * std::max(0.0, s.weirdness - 0.2) - 0.4 * std::max(0.0, 0.6 - s.consonance), 0.4, 1.0);
+        targets.regularity = 1.0 - s.weirdness;
+        targets.syncopation = s.syncopation;
+    }
+    std::array<bool, pitch::maxDegrees> chordTones(int root) const {
+        std::array<bool, pitch::maxDegrees> tones{};
+        const auto& v = objective.vocabulary;
+        const int voices = s.weirdness >= 0.4 ? 4 : 3;
+        if (s.grammar == PitchGrammar::harmonicSeries || (v.size <= 9 && v.rank[size_t(root)] >= 0)) {
+            for (int slot = 0; slot < std::min(voices, v.size); ++slot)
+                tones[size_t(v.chordDegree(root, slot))] = true;
+            return tones;
+        }
+        constexpr double just[]{0.0, 386.3137, 701.955, 968.8259};
+        const double base = cents(s.tuning, root);
+        for (int slot = 0; slot < voices; ++slot) {
+            int best = -1;
+            double error = 1e9;
+            for (int i = 0; i < v.size; ++i) {
+                const int d = v.steps[size_t(i)];
+                const double distance = std::abs(std::remainder(cents(s.tuning, d) - base - just[slot], 1200.0));
+                if (!tones[size_t(d)] && distance < error) {
+                    error = distance;
+                    best = d;
+                }
+            }
+            if (best >= 0)
+                tones[size_t(best)] = true;
+        }
+        return tones;
+    }
+    int velocity(double time, int step) const {
+        return 80 + 6 * std::clamp(composer::metricWeight(time, objective.rhythm), 0, 3) + (step == 0 ? 6 : 0);
+    }
+    // The shared arpeggio terms, weighted to the scale of this engine's scores.
+    double points(const composer::Clip& c) const {
+        double total = 0;
+        arp::score(arp::analyse(arp::infer(c, space), space), targets, s.mode == 1,
+                   [&](const char*, double value) { total += value; });
+        return 10.0 * total;
+    }
+    Score score(const Clip& c) const {
+        Score out;
+        if (c.count == 0)
+            return out;
+        const bool tonal = s.grammar == PitchGrammar::scaleTonic;
+        const auto affinity = [&](int a, int b) {
+            return tonal ? objective.entropyAffinity(a, b) : objective.intervalAffinity(c, a, b);
+        };
+        double consonance = 0, accents = 0;
+        for (int i = 0; i < c.count; ++i) {
+            const auto& note = c.notes[size_t(i)];
+            const int d = note.pitch, next = c.notes[size_t((i + 1) % c.count)].pitch;
+            // A repeated pitch is the most consonant interval but not part of a broken chord.
+            const double melodic = d == next ? 0.0 : affinity(d, next);
+            const auto chord = objective.chordAt(note.start);
+            double sounding = 0;
+            int voices = 0;
+            for (int j = chord.end; j > chord.begin;) {
+                const auto& tone = objective.harmony->notes[size_t(--j)];
+                if (chord.time < tone.start + tone.duration) {
+                    sounding += affinity(d, tone.pitch);
+                    ++voices;
+                }
+            }
+            consonance += voices > 0 ? 0.5 * melodic + 0.5 * sounding / voices : melodic;
+            const int weight = composer::metricWeight(note.start, objective.rhythm);
+            accents += weight > 0 ? 1.0 - s.syncopation * 0.7 : s.syncopation;
+        }
+        out.harmonicity = consonance / c.count;
+        out.pattern = points(c);
+        out.total = 30 * s.consonance * out.harmonicity + out.pattern + 8.0 * accents / c.count;
+        return out;
+    }
+};
 } // namespace
 std::vector<ScoreTerm> scoreTerms(const Score& score, const Settings& s, bool withChords) {
+    if (s.phraseType == 3) {
+        const double harmonicity = 30 * s.consonance * score.harmonicity;
+        return {{"Harmonicity", harmonicity},
+                {"Arpeggio pattern", score.pattern},
+                {"Accents", score.total - harmonicity - score.pattern}};
+    }
     const double variety = 30 * score.variety, movement = 25 * score.movement;
     if (s.grammar != PitchGrammar::scaleTonic) {
         const double harmonicity = 60 * s.consonance * score.harmonicity, closure = 10 * score.closure;
@@ -613,7 +749,9 @@ Score evaluate(const Clip& c, const Settings& s, const Clip* harmony) {
     effective.groups = c.groups;
     effective.groupCount = c.groupCount;
     effective.groupUnit = c.groupUnit;
-    return Objective(effective, harmony).score(c);
+    const Objective objective(effective, harmony);
+    return effective.phraseType == 3 ? Arpeggio(effective, objective, c.length, c.grid).score(c)
+                                     : objective.score(c);
 }
 Clip generate(const Settings& input, const Clip* parent, const std::atomic<bool>& cancelled,
               const std::function<void(const Stats&)>& progress, std::vector<Clip>* alternatives,
@@ -646,6 +784,18 @@ Clip generate(const Settings& input, const Clip* parent, const std::atomic<bool>
     auto integer = [&](int high) { return int(random() % uint32_t(high)); };
     auto unit = [&] { return double(random()) / 4294967296.0; };
     const int top = s.tuning.divisions * s.octaves;
+    const bool arpeggio = s.phraseType == 3;
+    std::unique_ptr<Arpeggio> arpeggiator;
+    if (arpeggio)
+        arpeggiator = std::make_unique<Arpeggio>(effective, objective, phraseLength(effective),
+                                                 4.0 / effective.division);
+    const Clip* arpeggioRhythm = arpeggio && useParent && (s.lockRhythm || s.mode == 2) ? parent : nullptr;
+    auto renderArpeggio = [&](const arp::Pattern& pattern, Clip& c) {
+        arp::render(pattern, arpeggiator->space, c,
+                    [&](double time, int step) { return arpeggiator->velocity(time, step); }, arpeggioRhythm);
+        if (useParent && !arpeggioRhythm)
+            arp::keepLocked(c, *parent);
+    };
     auto architecture = [&](Clip& c) {
         if (s.phraseType >= 2 || s.lockRhythm || s.mode == 2)
             return;
@@ -666,6 +816,12 @@ Clip generate(const Settings& input, const Clip* parent, const std::atomic<bool>
         }
     };
     auto mutate = [&](Clip& c, double amount) {
+        if (arpeggio) {
+            auto pattern = arp::infer(c, arpeggiator->space);
+            arp::mutate(pattern, random, float(amount), arpeggiator->targets, arpeggiator->space.steps());
+            renderArpeggio(pattern, c);
+            return;
+        }
         for (int i = 0; i < c.count; ++i)
             if (!c.notes[size_t(i)].locked && unit() < amount) {
                 auto& n = c.notes[size_t(i)];
@@ -695,7 +851,10 @@ Clip generate(const Settings& input, const Clip* parent, const std::atomic<bool>
     }
     uint64_t rhythmEvaluations = 0;
     int rhythmGeneration = 0, rhythmGenerations = 0;
-    auto rhythmic = composer::generate(rhythmSettings(effective), useParent ? &source : nullptr, cancelled,
+    // An arpeggio's rhythm is part of its pattern, so it needs no rhythm planner.
+    std::vector<composer::Clip> rhythmic;
+    if (!arpeggio)
+        rhythmic = composer::generate(rhythmSettings(effective), useParent ? &source : nullptr, cancelled,
                                        {}, [&](const composer::SearchStats& stat) {
                                            rhythmEvaluations = stat.evaluations;
                                            rhythmGeneration = stat.generation;
@@ -708,7 +867,7 @@ Clip generate(const Settings& input, const Clip* parent, const std::atomic<bool>
                                                progress(running);
                                            }
                                        });
-    if (cancelled.load() || rhythmic.empty())
+    if (cancelled.load() || (rhythmic.empty() && !arpeggio))
         return {};
     auto freshPitch = [&](const Clip& c, int index, double beat) {
         if (s.mode == 1)
@@ -780,6 +939,10 @@ Clip generate(const Settings& input, const Clip* parent, const std::atomic<bool>
         c.length = phraseLength(effective);
         c.seed = s.seed;
         copyMeter(c, effective);
+        if (arpeggio) {
+            renderArpeggio(arp::randomPattern(random, arpeggiator->targets, arpeggiator->space.steps()), c);
+            return c;
+        }
         const auto& r = rhythmic[size_t(index) % rhythmic.size()];
         c.count = r.count;
         for (int i = 0; i < r.count; ++i) {
@@ -806,21 +969,23 @@ Clip generate(const Settings& input, const Clip* parent, const std::atomic<bool>
     stats.rhythmGeneration = rhythmGeneration;
     stats.rhythmGenerations = rhythmGenerations;
     auto assess = [&](Individual& item) {
-        for (int i = 0; i < item.clip.count; ++i)
+        // Arpeggio pitches are chord tones, which may lie outside the palette when chords borrow them.
+        for (int i = 0; i < item.clip.count && !arpeggio; ++i)
             if (!item.clip.notes[size_t(i)].locked)
                 item.clip.notes[size_t(i)].pitch = paletteDegree(s, item.clip.notes[size_t(i)].pitch);
         if (s.mode == 1)
             for (int i = 0; i < item.clip.count; ++i)
                 if (!item.clip.notes[size_t(i)].locked)
                     item.clip.notes[size_t(i)].pitch = 0;
-        item.score = objective.score(item.clip);
+        item.score = arpeggio ? arpeggiator->score(item.clip) : objective.score(item.clip);
         ++stats.evaluations;
     };
     for (int i = 0; i < s.population; ++i) {
         if (cancelled.load())
             return {};
         auto& item = population[size_t(i)];
-        item.clip = useParent && (i == 0 || s.lockRhythm || s.mode == 2) ? *parent : fresh(i);
+        // An arpeggio evolves from the parent's pattern.
+        item.clip = useParent && (i == 0 || s.lockRhythm || s.mode == 2 || arpeggio) ? *parent : fresh(i);
         if (useParent && i > 0)
             mutate(item.clip, s.mutation);
         assess(item);
@@ -875,10 +1040,16 @@ Clip generate(const Settings& input, const Clip* parent, const std::atomic<bool>
             child.clip = tournament();
             const auto& mate = tournament();
             const int split = integer(std::max(1, child.clip.count));
-            if (unit() < s.crossover && mate.count > 0)
-                for (int j = split; j < child.clip.count; ++j)
-                    if (!child.clip.notes[size_t(j)].locked && s.mode != 1)
-                        child.clip.notes[size_t(j)].pitch = mate.notes[size_t(j % mate.count)].pitch;
+            if (unit() < s.crossover && mate.count > 0) {
+                if (arpeggio)
+                    renderArpeggio(arp::cross(arp::infer(child.clip, arpeggiator->space),
+                                              arp::infer(mate, arpeggiator->space), random),
+                                   child.clip);
+                else
+                    for (int j = split; j < child.clip.count; ++j)
+                        if (!child.clip.notes[size_t(j)].locked && s.mode != 1)
+                            child.clip.notes[size_t(j)].pitch = mate.notes[size_t(j % mate.count)].pitch;
+            }
             mutate(child.clip, s.mutation);
             assess(child);
         }

@@ -13,7 +13,7 @@ PIERWSZA FRAZA
 
 Plus na karcie przypina wariant na czas następnego generowania. Narzędzia frazy pod wykresem otwierają edycję, harmonię i funkcje gry na żywo, w tym porównanie A/B i nagrywanie MIDI. Opcje obok Generuj bank melodii pokazują ustawienia i statystyki wyszukiwania.
 
-Phrase type: Riff ½ bar, Riff 1 bar i Riff 2 bars powtarzają komórkę długości pół taktu, taktu albo dwóch taktów; Motif buduje powracający temat, a Melody rozwija całą frazę. Nowo generowany riff wchodzi na raz. Motyw i melodia mogą zacząć się po pauzie. Velocity nowych nut wynika z metrum: początek taktu i pozostałe mocne części brzmią głośniej niż nuty pomiędzy nimi.
+Phrase type: Riff ½ bar, Riff 1 bar i Riff 2 bars powtarzają komórkę długości pół taktu, taktu albo dwóch taktów; Motif buduje powracający temat, a Melody rozwija całą frazę. Nowo generowany riff wchodzi na raz. Motyw i melodia mogą zacząć się po pauzie. Arpeggio powtarza krótki wzór od 2 do 16 kroków po dźwiękach akordu na siatce: 1/16 daje szesnastki. Wzór zaczyna się od nowa z każdą kreską taktową, a przy zmianie akordu każdy krok przechodzi na dźwięk nowego akordu na tej samej wysokości. Ilość pauz dodaje pauzy, niska Gęstość przetrzymuje nuty przez kilka kroków, Różnorodność wydłuża wzór, Ruch melodii i Pobudzenie go poszerzają, a Jazzowość lub Dziwność dodają sąsiednie dźwięki skali. Z włączonymi Mikrotonami dźwięki akordu mogą przyjąć formę ze stroju, na przykład półbemolową tercję Rast. W innym stroju akord powstaje ze stopni jego skali. Velocity nowych nut wynika z metrum: początek taktu i pozostałe mocne części brzmią głośniej niż nuty pomiędzy nimi.
 
 Zbuduj rodzinę przenosi wybraną frazę na C i obsadza wolne oraz nieprzypięte klawisze. D przerzedza nuty wokół charakterystycznego zwrotu, E gra mocniej. F zadaje pytanie, a G odpowiada na jego końcówkę. A otwiera, B domyka. C♯ zmienia końcówkę, E♭ grupowanie, F♯ gra ostinato, A♭ opada, B♭ wznosi się. Nowa odpowiedź lub Nowa wersja zmienia tylko wybraną partię. Zaznacz czas na linijce i kliknij Zmień tylko tutaj, aby ograniczyć edycję.
 
@@ -224,7 +224,7 @@ Komponuj to trzecia główna karta. Pomysły, Sekcje oraz Kontekst / AI pracują
 
 POMYSŁY
 
-Wybierz rolę melodii prowadzącej, basu, riffu albo arpeggia dla następnego kreatywnego wyszukiwania. Zaznacz charakterystyczny fragment na linijce piano rolla i kliknij Zachowaj motyw. Bez zaznaczenia zapisany zostanie cały widoczny pomysł. Tożsamość motywu preferuje podobny kontur i rytm; dokładne nuty zabezpieczają blokady oraz Zachowaj rytm. Usuń motyw kasuje referencję bez zmiany banku.
+Wybierz rolę melodii prowadzącej, basu, riffu albo arpeggia dla następnego kreatywnego wyszukiwania. Arpeggio proponuje wzory arpeggia, tak jak typ frazy Arpeggio, niezależnie od ustawienia menu Phrase type. Zaznacz charakterystyczny fragment na linijce piano rolla i kliknij Zachowaj motyw. Bez zaznaczenia zapisany zostanie cały widoczny pomysł. Tożsamość motywu preferuje podobny kontur i rytm; dokładne nuty zabezpieczają blokady oraz Zachowaj rytm. Usuń motyw kasuje referencję bez zmiany banku.
 
 Rozwiń, Odpowiedz, Zmień charakter i Zakończ przekształcają wybraną frazę banku Melody. Aktywne zaznaczenie czasu na Melody ogranicza edycję do odblokowanych początków nut w tym zakresie. Odkryj 12 pomysłów wyszukuje rozwinięcia, odpowiedzi i kontrasty; przypięte warianty zostają. Więcej jak A rozwija wybrany wariant A.
 

@@ -457,8 +457,10 @@ struct CompositionPanel::Impl : public juce::Component {
             role.changeItemText(4, "Arpeggio");
         }
         role.setSelectedId(juce::jlimit(0, 3, state.role) + 1, juce::dontSendNotification);
-        role.setTooltip(tr("Instrument role guides new creative proposals; existing notes stay editable.",
-                           "Rola prowadzi nowe kreatywne propozycje; istniejące nuty pozostają edytowalne."));
+        role.setTooltip(tr("Instrument role guides new creative proposals; Arpeggio proposes arpeggio patterns. "
+                           "Existing notes stay editable.",
+                           "Rola prowadzi nowe kreatywne propozycje; Arpeggio proponuje wzory arpeggia. "
+                           "Istniejące nuty pozostają edytowalne."));
         applyHarmony.setTooltip(
             tr("Apply this section's chords, then Develop section to fit its melody to them.",
                "Zastosuj akordy tej sekcji, a potem Rozwiń sekcję, aby dopasować do nich melodię."));

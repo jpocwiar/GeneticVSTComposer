@@ -462,6 +462,19 @@ void runUsabilityTests() {
     check(p->parameters.getRawParameterValue("arousal")->load() > 0.7f &&
               int(p->parameters.getRawParameterValue("phraseType")->load()) == 0,
           "rhythmic starting point did not raise arousal");
+    // Arpeggio is a separate parameter: Phrase type keeps three values and its automation range.
+    p->setPhraseMenu(6);
+    check(p->phraseMenuId() == 6 && p->phraseTypeSetting() == 3 &&
+              p->parameters.getRawParameterValue("arpeggio")->load() > 0.5f &&
+              dynamic_cast<juce::AudioParameterChoice*>(p->parameters.getParameter("phraseType"))->choices.size() == 3,
+          "Arpeggio was not selected from the phrase menu");
+    p->setPhraseMenu(5);
+    check(p->phraseMenuId() == 5 && p->phraseTypeSetting() == 2 &&
+              p->parameters.getRawParameterValue("arpeggio")->load() < 0.5f,
+          "Melody after Arpeggio kept the arpeggio");
+    p->setPhraseMenu(6);
+    p->applyPreset(1);
+    check(p->phraseTypeSetting() == 2 && p->phraseMenuId() == 5, "a starting point kept the arpeggio");
     p->setChordLengthMenu(8);
     check(p->chordBarCount() == 12, "12-bar chord length was not applied");
     p->setChordLengthMenu(1);

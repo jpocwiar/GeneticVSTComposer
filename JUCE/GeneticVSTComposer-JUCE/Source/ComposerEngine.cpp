@@ -1,4 +1,5 @@
 #include "ComposerEngine.h"
+#include "Arpeggio.h"
 #include "CompositionTools.h"
 #include "RiffFamily.h"
 #include <algorithm>
@@ -1290,7 +1291,7 @@ Settings normaliseSearchSettings(Settings s) {
     s.high = std::clamp(s.high, s.low + 1, 127);
     s.root = (s.root % 12 + 12) % 12;
     s.scale = std::clamp(s.scale, 0, 15);
-    s.phraseType = std::clamp(s.phraseType, 0, 2);
+    s.phraseType = std::clamp(s.phraseType, 0, 3);
     s.riffCellBars = s.riffCellBars < 0.75 ? 0.5 : s.riffCellBars > 1.5 ? 2.0 : 1.0;
     s.numerator = std::clamp(s.numerator, 1, 32);
     if (!validDenominator(s.denominator))
@@ -1331,6 +1332,132 @@ struct Evolution {
             grid = parent->grid;
             bar = parent->numerator * 4.0 / parent->denominator;
         }
+        prepareArpeggio();
+    }
+    // Arpeggio phrases (phrase type 3) evolve a pattern over chord tones; see Arpeggio.h. The
+    // microtonal forms of the tuning are chosen once per pitch class, so the phrase keeps one mode.
+    arp::Space arpSpace;
+    arp::Targets arpTargets;
+    std::vector<int> arpInflectable; // Chord pitch classes with a microtonal form in the tuning.
+    bool arp() const { return s.phraseType == 3; }
+    // Pitch classes of the chord at a beat: the custom chord, the progression's triad (with its
+    // seventh from 50% Jazziness), or the tonic triad. A triad outside a five- or six-note scale
+    // stacks every other step of that scale instead.
+    std::array<bool, 12> arpChord(double time) const {
+        std::array<bool, 12> tones{};
+        if (const auto* chord = chordAt(s.harmony, time)) {
+            for (int pc : chordPitchClasses(*chord))
+                if (pc >= 0)
+                    tones[size_t(pc)] = true;
+            return tones;
+        }
+        const auto& seven = scaleIntervals(harmonicScale(s.scale));
+        const auto& actual = scaleIntervals(s.scale);
+        const int degree = s.progression > 0 ? progressionDegree(s.progression, time, bar) : 0;
+        const int voices = s.tension >= 0.5f ? 4 : 3;
+        bool inScale = true;
+        for (int v = 0; v < voices; ++v) {
+            const int interval = seven[size_t((degree + 2 * v) % seven.size())];
+            tones[size_t((s.root + interval) % 12)] = true;
+            inScale = inScale && std::find(actual.begin(), actual.end(), interval) != actual.end();
+        }
+        if (inScale)
+            return tones;
+        tones.fill(false);
+        const int rootInterval = seven[size_t(degree % seven.size())];
+        size_t first = 0;
+        while (first < actual.size() && actual[first] < rootInterval)
+            ++first;
+        for (int v = 0; v < voices; ++v)
+            tones[size_t((s.root + actual[(first + size_t(2 * v)) % actual.size()]) % 12)] = true;
+        return tones;
+    }
+    void prepareArpeggio() {
+        if (!arp())
+            return;
+        arpSpace = {};
+        arpSpace.length = length;
+        arpSpace.bar = bar;
+        arpSpace.grid = grid;
+        const int low = std::clamp(s.low, 0, 127), high = std::clamp(s.high, low, 127);
+        const auto& intervals = scaleIntervals(s.scale);
+        for (int key = low; key <= high; ++key)
+            if (std::find(intervals.begin(), intervals.end(), (key - s.root + 120) % 12) != intervals.end())
+                arpSpace.scale.push_back(key);
+        const double rolePosition = s.creative && s.creative->role == InstrumentRole::Bass ? 0.22 : 0.5;
+        const int centre = low + int((high - low) * rolePosition) + int((s.valence - 0.5f) * 10);
+        const int palette = genePalette(s);
+        std::array<bool, 12> inflectable{};
+        arpSpace.forEachStep([&](double time, int) {
+            const auto tones = arpChord(time);
+            std::vector<int> ladder;
+            for (int key = low; key <= high; ++key)
+                if (tones[size_t(key % 12)])
+                    ladder.push_back(key);
+            for (int pc = 0; pc < 12; ++pc)
+                inflectable[size_t(pc)] =
+                    inflectable[size_t(pc)] || (tones[size_t(pc)] && palette && microOffset(palette, pc - s.root));
+            arpSpace.add(time, std::move(ladder), centre);
+        });
+        arpInflectable.clear();
+        for (int pc = 0; pc < 12; ++pc)
+            if (inflectable[size_t(pc)])
+                arpInflectable.push_back(pc);
+        const double motion = melodicMotion();
+        // At the default controls every step sounds a chord tone. Pause amount adds rests, low
+        // Density holds notes over steps, Jazziness and Weirdness add scale neighbours.
+        arpTargets.rests = 0.6 * std::max(0.0, s.space - 0.1);
+        arpTargets.onsets = std::clamp(1.0 - arpTargets.rests - 0.4 * std::max(0.0, 0.5 - double(s.density)), 0.3, 1.0);
+        arpTargets.period = 3.0 + 5.0 * s.diversity;
+        arpTargets.turns = 2.0 + std::round(2.0 * s.diversity + 4.0 * s.weirdness);
+        arpTargets.leap = 1.0 + 0.6 * motion;
+        arpTargets.span = 2.0 + 2.0 * s.arousal + 3.0 * motion;
+        arpTargets.ladder = std::clamp(
+            1.0 - 0.5 * std::max(0.0, s.tension - 0.2) - 0.3 * std::max(0.0, s.weirdness - 0.2), 0.4, 1.0);
+        arpTargets.regularity = 1.0 - s.weirdness;
+        arpTargets.syncopation = s.syncopation;
+    }
+    bool arpForm(int pitch, int cents) const {
+        const int palette = genePalette(s);
+        if (!s.microEnabled || s.mode == 1 || !palette)
+            return false;
+        const int offset = microOffset(palette, pitch - s.root);
+        return offset && (cents == offset || (palette == tuningCount - 1 && cents == -offset));
+    }
+    std::array<int, 12> arpForms(const Clip& c) const {
+        std::array<int, 12> forms{};
+        for (int i = 0; i < c.count; ++i) {
+            const auto& n = c.notes[size_t(i)];
+            if (n.cents && !forms[size_t(n.pitch % 12)] && arpForm(n.pitch, n.cents))
+                forms[size_t(n.pitch % 12)] = n.cents;
+        }
+        return forms;
+    }
+    void flipForm(std::array<int, 12>& forms) {
+        if (arpInflectable.empty())
+            return;
+        const int pc = arpInflectable[size_t(integer(0, int(arpInflectable.size()) - 1))];
+        const int palette = genePalette(s);
+        const int offset = microOffset(palette, pc - s.root);
+        forms[size_t(pc)] = forms[size_t(pc)] ? 0 : palette == tuningCount - 1 && random() < 0.5f ? -offset : offset;
+    }
+    void renderArp(const arp::Pattern& pattern, const std::array<int, 12>& forms, Clip& c) const {
+        const Clip* rhythm = parent && (s.lockRhythm || s.mode == 2) ? parent : nullptr;
+        arp::render(pattern, arpSpace, c,
+                    [this](double time, int step) { return accentVelocity(level(time)) + (step == 0 ? 6 : 0); },
+                    rhythm);
+        for (int i = 0; i < c.count; ++i) {
+            auto& n = c.notes[size_t(i)];
+            if (n.locked)
+                continue;
+            if (s.mode == 1) {
+                n.pitch = snapPitch(60 + s.root, s.root, s.scale, s.low, s.high);
+                n.cents = 0;
+            } else
+                n.cents = forms[size_t(n.pitch % 12)];
+        }
+        if (parent && !rhythm && !s.regionOnly)
+            arp::keepLocked(c, *parent);
     }
     float random() { return std::generate_canonical<float, 24>(rng); }
     int integer(int lo, int hi) { return std::uniform_int_distribution<int>(lo, std::max(lo, hi))(rng); }
@@ -1421,6 +1548,14 @@ struct Evolution {
     void constrainMicro(Clip& c) const {
         // This repair only removes invalid genes. It never adds random cents
         // after scoring or changes locked events/rhythmic templates.
+        if (arp()) {
+            for (int i = 0; i < c.count; ++i) {
+                auto& n = c.notes[size_t(i)];
+                if (editable(n) && n.cents && !arpForm(n.pitch, n.cents))
+                    n.cents = 0;
+            }
+            return;
+        }
         for (int i = c.count - 1; i >= 0; --i) {
             auto& n = c.notes[size_t(i)];
             if (!editable(n))
@@ -1618,6 +1753,15 @@ struct Evolution {
         c.groupCount = s.groupCount;
         c.groupUnit = s.groupUnit > 0 ? s.groupUnit : s.denominator;
         c.seed = s.seed;
+        if (arp()) {
+            const auto pattern = arp::randomPattern(rng, arpTargets, arpSpace.steps());
+            std::array<int, 12> forms{};
+            if (s.microEnabled && s.mode != 1)
+                for (int flips = integer(0, std::min(2, int(arpInflectable.size()))); flips > 0; --flips)
+                    flipForm(forms);
+            renderArp(pattern, forms, c);
+            return c;
+        }
         const double rolePosition = s.creative && s.creative->role == InstrumentRole::Bass ? 0.22 : 0.5;
         const int centre = s.low + int((s.high - s.low) * rolePosition);
         int previous = snapPitch(centre + int((s.valence - 0.5f) * 10), s.root, s.scale, s.low, s.high);
@@ -1678,6 +1822,12 @@ struct Evolution {
         return c;
     }
     void cross(Clip& child, const Clip& other) {
+        if (arp()) {
+            const auto a = arp::infer(child, arpSpace), b = arp::infer(other, arpSpace);
+            const auto forms = arpForms(random() < 0.5f ? child : other);
+            renderArp(arp::cross(a, b, rng), forms, child);
+            return;
+        }
         const bool protectedTiming = s.lockRhythm || s.mode == 2 ||
                                      std::any_of(child.notes.begin(), child.notes.begin() + child.count,
                                                  [](const Note& n) { return n.locked; });
@@ -1812,6 +1962,17 @@ struct Evolution {
         sanitise(c);
     }
     void mutate(Clip& c, float amount) {
+        if (arp()) {
+            if (!(amount > 0))
+                return;
+            auto pattern = arp::infer(c, arpSpace);
+            auto forms = arpForms(c);
+            arp::mutate(pattern, rng, amount, arpTargets, arpSpace.steps());
+            if (s.microEnabled && s.mode != 1 && random() < 0.35f * std::min(1.0f, amount * 2))
+                flipForm(forms);
+            renderArp(pattern, forms, c);
+            return;
+        }
         RiffGesture moved;
         int transpose = 0;
         if (amount > 0 && s.phraseType == 0 && s.mode != 1 && structured() && random() < amount * .6f) {
@@ -1894,6 +2055,10 @@ struct Evolution {
         };
         if (c.count == 0) {
             add("Empty phrase", -1000.0);
+            return result;
+        }
+        if (arp()) {
+            scoreArpeggio(c, add);
             return result;
         }
         double scaleFit = 0.0, harmonic = 0.0, occupied = 0.0, consonanceCost = 0.0, microDuration = 0.0;
@@ -2022,6 +2187,11 @@ struct Evolution {
                 add("Unresolved microtones", -musical.invalidPassingNotes / count * 5.0);
             }
         }
+        addRelations(c, add);
+        return result;
+    }
+    // Terms about the phrase's relation to the riff role, the parent and the project.
+    template <typename Add> void addRelations(const Clip& c, Add& add) const {
         if (s.riffObjective)
             add("Riff role", riffRoleScore(c, *s.riffObjective, s));
         if (parent)
@@ -2034,7 +2204,31 @@ struct Evolution {
             add("Instrument role", creative.role);
             add("Your preferences", creative.preference);
         }
-        return result;
+    }
+    template <typename Add> void scoreArpeggio(const Clip& c, Add& add) const {
+        arp::score(arp::analyse(arp::infer(c, arpSpace), arpSpace), arpTargets, s.mode == 1,
+                   [&](const char* name, double value) { add(name, value); });
+        if (s.mode != 1) {
+            const auto& intervals = scaleIntervals(s.scale);
+            double fit = 0, micro = 0, mean = 0;
+            for (int i = 0; i < c.count; ++i) {
+                const auto& n = c.notes[size_t(i)];
+                const bool inScale =
+                    std::find(intervals.begin(), intervals.end(), ((n.pitch - s.root) % 12 + 12) % 12) != intervals.end();
+                fit += inScale || (s.harmony.count && chordTone(n.pitch, n.start)) ? 1.0 : 0.0;
+                micro += n.cents != 0 ? 1.0 : 0.0;
+                mean += actualPitch(n) / 100.0;
+            }
+            add("Scale fit", -6.0 * std::abs(fit / c.count - (1.0 - s.tension * 0.25)));
+            const double rolePosition = s.creative && s.creative->role == InstrumentRole::Bass ? 0.22 : 0.5;
+            const double target =
+                s.low + (s.high - s.low) * rolePosition + (s.valence - 0.5) * 10.0 + (s.arousal - 0.5) * 4.0;
+            add("Register", -std::abs(mean / c.count - target) / std::max(1, s.high - s.low) * 1.5);
+            // A third of the notes in their microtonal form keeps the tuning audible.
+            if (s.microEnabled && !arpInflectable.empty())
+                add("Microtone share", -2.0 * std::abs(micro / c.count - 0.3));
+        }
+        addRelations(c, add);
     }
 };
 double standaloneScore(const Clip& source, const Settings& settings, std::vector<FitnessTerm>* terms) {
@@ -2266,7 +2460,7 @@ std::vector<Clip> generate(Settings s, const Clip* source, const std::atomic<boo
             clip = source ? *source : current.evolution.fresh();
             if (searchFamilies) {
                 // Each specialist searches a different relationship to the same source idea.
-                if (!source && s.creative->preserveHook && s.creative->hook.count > 0) {
+                if (!source && s.phraseType != 3 && s.creative->preserveHook && s.creative->hook.count > 0) {
                     auto hook = s.creative->hook;
                     sanitise(hook);
                     if (hook.count > 0) {
@@ -2294,7 +2488,7 @@ std::vector<Clip> generate(Settings s, const Clip* source, const std::atomic<boo
                             clip = fallback;
                     }
                 }
-                if ((!source || s.mutation > 0) && memberIndex > 0) {
+                if ((!source || s.mutation > 0) && memberIndex > 0 && s.phraseType != 3) {
                     const auto action = index == 1   ? DevelopmentAction::Answer
                                         : index == 2 ? DevelopmentAction::Contrast
                                                      : DevelopmentAction::Develop;
@@ -2323,7 +2517,8 @@ std::vector<Clip> generate(Settings s, const Clip* source, const std::atomic<boo
             return;
         auto& current = island[size_t(members[size_t(member)].first)];
         auto& clip = current.population[size_t(members[size_t(member)].second)];
-        if (s.tension == 0.0f && s.harmony.count)
+        // An arpeggio already sounds on every step; an inserted onset would break its pattern.
+        if (s.tension == 0.0f && s.harmony.count && s.phraseType != 3)
             articulateCustomHarmony(clip, s);
         current.evolution.constrainRegion(clip);
         if (searchFamilies)

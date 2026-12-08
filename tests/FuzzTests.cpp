@@ -162,7 +162,7 @@ void runFuzzTests() {
         s.numerator = random.integer(1, 13);
         s.denominator = 1 << random.integer(1, 4);
         s.mode = random.integer(0, 2);
-        s.phraseType = random.integer(0, 2);
+        s.phraseType = random.integer(0, 3);
         s.riffCellBars = std::array<double, 3>{0.5, 1.0, 2.0}[size_t(random.integer(0, 2))];
         s.progression = random.integer(0, 25);
         s.density = float(random.real(0, 1));

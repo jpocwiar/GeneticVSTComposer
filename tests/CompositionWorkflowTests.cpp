@@ -8,6 +8,8 @@
 #include <set>
 #include <stdexcept>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace {
 using Processor = GeneticVSTComposerJUCEAudioProcessor;
@@ -389,12 +391,50 @@ void testPhraseLayerDocument() {
     check(!restored->phraseLayers().clips[0].count && !restored->phraseLayers().muted[0],
           "restoring one variation affected another");
 }
+// The Arpeggio role of Compose proposes arpeggio patterns, while the Phrase type menu still shows Melody.
+void testArpeggioRole() {
+    auto p = std::make_unique<Processor>();
+    parameter(*p, "quality", 0);
+    p->setPhraseMenu(5);
+    check(p->setCustomHarmony("C:4").wasOk() && p->setCompositionRole(3).wasOk(), "arpeggio role setup");
+    const auto before = p->documentRevision();
+    p->generateCreativeBank();
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (p->isGenerating() && std::chrono::steady_clock::now() < limit)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    check(!p->isGenerating() && p->documentRevision() > before, "arpeggio role search timed out");
+    check(p->phraseMenuId() == 5, "the Arpeggio role changed the Phrase type menu");
+    const auto meter = p->timeSignature();
+    const double bar = meter.numerator * 4.0 / meter.denominator;
+    const auto bank = std::make_unique<composer::Bank>(p->bankSnapshot());
+    int arpeggios = 0;
+    for (const auto& clip : *bank) {
+        if (!clip.count || clip.length < 2 * bar)
+            continue;
+        // One chord sounds throughout, and the pattern starts again at every bar line, so every
+        // complete bar holds the same notes as the first.
+        std::vector<std::vector<std::pair<double, int>>> bars(size_t(std::floor(clip.length / bar + 1e-9)));
+        for (int i = 0; i < clip.count; ++i) {
+            const auto& note = clip.notes[size_t(i)];
+            const auto index = size_t(std::floor(note.start / bar + 1e-9));
+            if (index < bars.size())
+                bars[index].emplace_back(std::round((note.start - index * bar) * 64.0) / 64.0, note.pitch);
+        }
+        bool repeats = bars[0].size() > 2;
+        for (const auto& other : bars)
+            repeats = repeats && other == bars[0];
+        arpeggios += repeats;
+        check(repeats, "the Arpeggio role proposed a phrase that is not an arpeggio pattern");
+    }
+    check(arpeggios >= 6, "the Arpeggio role filled too few variations");
+}
 } // namespace
 void runCompositionWorkflowTests() {
     testPhraseLayerDocument();
     testRiffFamily();
     testDocument();
     testLongExportAndPlayback();
+    testArpeggioRole();
 }
 void runAiCompositionSmoke() {
     auto p = std::make_unique<GeneticVSTComposerJUCEAudioProcessor>();

@@ -301,6 +301,7 @@ const Entry exact[]{
     {"Riff ½ bar", "Riff ½ taktu"},
     {"Riff 1 bar", "Riff 1 takt"},
     {"Riff 2 bars", "Riff 2 takty"},
+    {"Arpeggio", "Arpeggio"},
     {"Custom chords...", "Własne akordy..."},
     {"Options", "Opcje"},
     {"Generation settings", "Ustawienia generowania"},
@@ -856,6 +857,14 @@ const Entry exact[]{
     {"Resolved passing notes", "Rozwiązane przejścia"},
     {"Unresolved microtones", "Nierozwiązane mikrotony"},
     {"Distance from parent", "Odległość od rodzica"},
+    {"Arpeggio steps", "Kroki arpeggia"},
+    {"Pattern length", "Długość wzoru"},
+    {"Downbeat", "Wejście na raz"},
+    {"Arpeggio contour", "Kształt arpeggia"},
+    {"Leap size", "Wielkość skoków"},
+    {"Arpeggio span", "Rozpiętość arpeggia"},
+    {"Chord coverage", "Pełność akordu"},
+    {"Arpeggio pattern", "Wzór arpeggia"},
 };
 juce::String fromTable(const juce::String& english, const Entry* table, int count) {
     for (int i = 0; i < count; ++i)

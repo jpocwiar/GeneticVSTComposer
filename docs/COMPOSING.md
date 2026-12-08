@@ -7,7 +7,7 @@
 ## Keep an idea and develop it
 
 1. Record, import or generate a useful phrase on Melody, then open Compose. Opening the page preserves an existing conventional audition.
-2. On **Ideas / Pomysły**, select the instrument role: Lead, Bass, Riff or Arpeggio. Roles shape the next creative search; choosing a role does not rewrite existing notes.
+2. On **Ideas / Pomysły**, select the instrument role: Lead, Bass, Riff or Arpeggio. Roles shape the next creative search; Arpeggio searches arpeggio patterns, as the Arpeggio phrase type does, whatever the Phrase type menu shows. Choosing a role does not rewrite existing notes.
 3. Drag the bar ruler on the Compose piano roll to select the recognisable fragment. This also shares the Melody audition/edit range. **Keep selected motif / Zachowaj motyw** captures note onsets inside that range; without a selection it captures the whole displayed idea.
 4. **Motif identity / Tożsamość motywu** controls the preference for related contour and rhythm. It is a musical similarity preference. Exact note locks and Keep rhythm remain the controls for exact preservation.
 5. **Develop / Rozwiń**, **Answer / Odpowiedz**, **Contrast / Zmień charakter** and **Finish / Zakończ** transform the selected bank phrase. An existing Melody playback range limits those edits to its unlocked note onsets. Undo restores the previous result.

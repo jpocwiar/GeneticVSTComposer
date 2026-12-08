@@ -64,6 +64,8 @@ struct Score {
     double total = 0, harmonicity = 0, variety = 0, movement = 0, closure = 0;
     // Parts of harmonicity under rule 3, each 0-1; 0 under the older rules.
     double consonance = 0, hierarchy = 0, scaleMotion = 0, chordTones = 0;
+    // Points of the arpeggio pattern (phrase type 3), included in total; 0 for other phrases.
+    double pattern = 0;
 };
 // A melody score as the points of its named terms (English, translated by the UI); they add up
 // to Score::total. withChords: the melody was scored over chords.

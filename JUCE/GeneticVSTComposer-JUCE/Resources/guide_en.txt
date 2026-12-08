@@ -11,7 +11,7 @@ Drag the selected track’s piano roll to an instrument in the DAW to transfer t
 
 The plus on a card pins that variation for the next generation. Phrase tools below the piano roll contains editing, harmony and live controls, including MIDI capture and A/B comparison. Options beside Generate melody bank opens the genetic search settings and statistics.
 
-Phrase type: Riff ½ bar, Riff 1 bar and Riff 2 bars repeat a cell of half a bar, one bar or two bars; Motif builds a returning theme and Melody develops the whole phrase. New riffs enter on the downbeat. Motifs and melodies may enter after a rest. New notes take their velocity from the meter: bar starts and the other beats sound louder than the notes between them.
+Phrase type: Riff ½ bar, Riff 1 bar and Riff 2 bars repeat a cell of half a bar, one bar or two bars; Motif builds a returning theme and Melody develops the whole phrase. New riffs enter on the downbeat. Motifs and melodies may enter after a rest. Arpeggio repeats a short pattern of 2 to 16 steps over the chord tones on the grid: 1/16 gives sixteenth notes. The pattern starts again at every bar line, and at a chord change each step moves to the tone of the new chord at the same height. Pause Amount adds rests, low Density holds notes over steps, Diversity lengthens the pattern, Melody motion and Arousal widen it, and Jazziness or Weirdness add scale neighbours. With Microtones on, chord tones may take their form in the tuning, such as the half-flat third of Rast. In another tuning the chord comes from the degrees of its scale. New notes take their velocity from the meter: bar starts and the other beats sound louder than the notes between them.
 
 Build family puts the chosen phrase on C and fills the unpinned keys. D thins the theme, E adds drive, F calls and G answers the end of the call. A opens and B closes. C sharp changes the ending, E flat changes the grouping, F sharp plays an ostinato, A flat falls and B flat rises. New answer or New version searches just the selected part. Select time on the ruler and choose Change only here to limit edits to that range.
 
@@ -219,7 +219,7 @@ Compose is the third main page. Ideas, Sections and Context / AI work with 12-TE
 
 IDEAS
 
-Choose Lead, Bass, Riff or Arpeggio to guide the next creative search. Drag the bar ruler on the Compose piano roll to select a recognisable fragment, then Keep selected motif. Without a selection, the whole displayed idea is captured. Motif identity prefers related contour and rhythm; exact locks and Keep rhythm remain available for exact preservation. Clear motif removes the reference without changing the bank.
+Choose Lead, Bass, Riff or Arpeggio to guide the next creative search. Arpeggio proposes arpeggio patterns, as the Arpeggio phrase type does, whatever the Phrase type menu shows. Drag the bar ruler on the Compose piano roll to select a recognisable fragment, then Keep selected motif. Without a selection, the whole displayed idea is captured. Motif identity prefers related contour and rhythm; exact locks and Keep rhythm remain available for exact preservation. Clear motif removes the reference without changing the bank.
 
 Develop, Answer, Contrast and Finish transform the selected Melody-bank phrase. An active Melody time range limits the edit to unlocked onsets inside it. Explore 12 ideas searches for Development, Response and Contrast families; pinned variations remain intact. More like A evolves the chosen A variation.
 

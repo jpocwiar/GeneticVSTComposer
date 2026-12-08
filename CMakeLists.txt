@@ -9,6 +9,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(CTest)
 set(SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/JUCE/GeneticVSTComposer-JUCE/Source")
 add_library(composer_engine STATIC "${SOURCE_DIR}/ComposerEngine.cpp"
+    "${SOURCE_DIR}/Arpeggio.cpp" "${SOURCE_DIR}/Arpeggio.h"
     "${SOURCE_DIR}/TuningSystem.cpp" "${SOURCE_DIR}/TuningSystem.h"
     "${SOURCE_DIR}/PitchTheory.cpp" "${SOURCE_DIR}/PitchTheory.h"
     "${SOURCE_DIR}/ChordGenerator.cpp" "${SOURCE_DIR}/ChordGenerator.h"
@@ -33,6 +34,9 @@ if(BUILD_TESTING)
     target_link_libraries(golden_tests PRIVATE composer_engine)
     add_test(NAME golden COMMAND golden_tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/golden")
     set_tests_properties(golden PROPERTIES SKIP_RETURN_CODE 77)
+    add_executable(arpeggio_tests tests/ArpeggioTests.cpp)
+    target_link_libraries(arpeggio_tests PRIVATE composer_engine)
+    add_test(NAME arpeggio COMMAND arpeggio_tests)
     add_executable(pitch_theory_tests tests/PitchTheoryTests.cpp)
     target_link_libraries(pitch_theory_tests PRIVATE composer_engine)
     add_test(NAME pitch_theory COMMAND pitch_theory_tests)
@@ -50,6 +54,7 @@ if(BUILD_TESTING)
         target_link_options(microtonal_engine_tests PRIVATE /STACK:8388608)
         target_link_options(golden_tests PRIVATE /STACK:8388608)
         target_link_options(theory_module_tests PRIVATE /STACK:8388608)
+        target_link_options(arpeggio_tests PRIVATE /STACK:8388608)
     endif()
     add_test(NAME engine COMMAND engine_tests engine)
     add_test(NAME harmony COMMAND engine_tests harmony)

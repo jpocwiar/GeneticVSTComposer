@@ -255,9 +255,12 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     void setChordLengthMenu(int id);
     int phraseLengthMenuId() const;
     int chordLengthMenuId() const;
-    // Phrase type menu: 1-3 Riff with a half-, one- or two-bar cell, 4 Motif, 5 Melody.
+    // Phrase type menu: 1-3 Riff with a half-, one- or two-bar cell, 4 Motif, 5 Melody, 6 Arpeggio.
     int phraseMenuId() const;
     void setPhraseMenu(int id);
+    // 0 Riff, 1 Motif, 2 Melody, 3 Arpeggio. Arpeggio is a separate parameter, so automation of
+    // the original Phrase type keeps its normalized values.
+    int phraseTypeSetting() const;
     // Fitness terms of the displayed phrase under the current settings.
     std::vector<composer::FitnessTerm> fitnessBreakdown() const;
     static juce::StringArray extendedScaleNames();
@@ -599,7 +602,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
         LayerBank layers{};
         std::shared_ptr<const ArchivedBank> archive;
     };
-    Document documentLocked() const;
+    void pushDocumentLocked(std::deque<Document>&) const;
     void restoreDocumentLocked(const Document&);
     std::deque<Document> undoStack, redoStack;
     juce::String status{"Choose a variation, or generate something new."};

@@ -11,7 +11,10 @@ using Processor = GeneticVSTComposerJUCEAudioProcessor;
 
 class Processor::SearchThread : public juce::Thread {
   public:
-    explicit SearchThread(Processor& ownerIn) : juce::Thread("composer-search"), owner(ownerIn) {
+    // The engines keep fixed-size clips (about 16 KB each) on the stack. An explicit size keeps
+    // the margin the same on every platform: the OS default is only 512 KB on macOS.
+    static constexpr size_t stackBytes = 4 * 1024 * 1024;
+    explicit SearchThread(Processor& ownerIn) : juce::Thread("composer-search", stackBytes), owner(ownerIn) {
         startThread();
     }
     ~SearchThread() override { shutdown(); }
@@ -191,6 +194,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout Processor::createParameters(
     choice("riffCell", "Riff cell length", {"One bar", "Half bar", "Two bars"}, 0);
     choice("familyBass", "Riff family bass", {"Bass off", "Chord roots", "Bass from riff"}, 2);
     number("melodicMotion", "Melodic movement", 0, 1, 0.5f);
+    toggle("arpeggio", "Arpeggio phrase", false);
     return p;
 }
 GeneticVSTComposerJUCEAudioProcessor::GeneticVSTComposerJUCEAudioProcessor()
@@ -436,8 +440,19 @@ void Processor::selectClip(int index) {
     if (!playing.load())
         audibleSlot.store(index);
 }
-Processor::Document Processor::documentLocked() const {
-    return {bank, customHarmony, grooveReference, grooveLoaded, chordClip, composition, layers, archive};
+void Processor::pushDocumentLocked(std::deque<Document>& stack) const {
+    // A Document is several hundred KB (a whole Bank of fixed-size clips). Filling it in place in
+    // the deque keeps it off the stack: the search thread commits through here, and a temporary
+    // of that size overflowed its default stack (512 KB on macOS).
+    auto& d = stack.emplace_back();
+    d.bank = bank;
+    d.harmony = customHarmony;
+    d.groove = grooveReference;
+    d.grooveLoaded = grooveLoaded;
+    d.chords = chordClip;
+    d.composition = composition;
+    d.layers = layers;
+    d.archive = archive;
 }
 void Processor::restoreDocumentLocked(const Document& d) {
     bank = d.bank;
@@ -458,7 +473,7 @@ void Processor::restoreDocumentLocked(const Document& d) {
 void Processor::pushHistoryLocked(bool contentChange) {
     if (contentChange)
         contentRevision.fetch_add(1);
-    undoStack.push_back(documentLocked());
+    pushDocumentLocked(undoStack);
     if (undoStack.size() > 24)
         undoStack.pop_front();
     redoStack.clear();
@@ -557,7 +572,7 @@ void Processor::undo() {
     std::lock_guard<std::mutex> lock(documentMutex);
     if (undoStack.empty())
         return;
-    redoStack.push_back(documentLocked());
+    pushDocumentLocked(redoStack);
     restoreDocumentLocked(undoStack.back());
     undoStack.pop_back();
     contentRevision.fetch_add(1);
@@ -568,7 +583,7 @@ void Processor::redo() {
     std::lock_guard<std::mutex> lock(documentMutex);
     if (redoStack.empty())
         return;
-    undoStack.push_back(documentLocked());
+    pushDocumentLocked(undoStack);
     restoreDocumentLocked(redoStack.back());
     redoStack.pop_back();
     contentRevision.fetch_add(1);
@@ -774,14 +789,20 @@ juce::Result Processor::harmonizeMelody() {
         "Chords fitted to the selected melody, which is unchanged. Play together to hear both.");
     return juce::Result::ok();
 }
+int Processor::phraseTypeSetting() const {
+    return param("arpeggio") > 0.5f ? 3 : juce::jlimit(0, 2, int(param("phraseType")));
+}
 int Processor::phraseMenuId() const {
-    const int type = juce::jlimit(0, 2, int(param("phraseType")));
+    const int type = phraseTypeSetting();
     if (type > 0)
         return type + 3;
     const int cell = juce::jlimit(0, 2, int(param("riffCell")));
     return cell == 1 ? 1 : cell == 2 ? 3 : 2;
 }
 void Processor::setPhraseMenu(int id) {
+    if (id < 1 || id > 6)
+        return;
+    setParameter("arpeggio", id == 6 ? 1.0f : 0.0f);
     if (id >= 1 && id <= 3) {
         setParameter("phraseType", 0);
         setParameter("riffCell", id == 1 ? 1.0f : id == 2 ? 0.0f : 2.0f);
@@ -1201,7 +1222,7 @@ composer::Settings Processor::settings() const {
     s.harmony = harmonySnapshot();
     s.tuning = tuningIndex();
     s.microEnabled = microtonesEnabled();
-    s.phraseType = int(param("phraseType"));
+    s.phraseType = phraseTypeSetting();
     constexpr double riffCells[]{1.0, 0.5, 2.0};
     s.riffCellBars = riffCells[juce::jlimit(0, 2, int(param("riffCell")))];
     s.dynamics = param("dynamics");
@@ -1220,6 +1241,10 @@ composer::Settings Processor::settings() const {
         s.groupUnit = groupUnit > 0 ? groupUnit : s.denominator;
         s.creative = creativeContextLocked();
     }
+    // The Arpeggio role of Compose proposes arpeggio patterns whichever phrase type is chosen;
+    // the other roles keep the Phrase type menu.
+    if (s.creative && s.creative->role == composer::InstrumentRole::Arpeggio)
+        s.phraseType = 3;
     return s;
 }
 juce::String Processor::searchSummary() const {
@@ -1619,6 +1644,7 @@ void Processor::applyPreset(int i) {
                          preset.arousal, preset.weirdness, preset.phraseType};
     for (int j = 0; j < 11; ++j)
         setParameter(ids[j], values[j]);
+    setParameter("arpeggio", 0);
     setParameter("melodicMotion", preset.dynamics);
     setParameter("low", preset.low);
     setParameter("high", preset.high);

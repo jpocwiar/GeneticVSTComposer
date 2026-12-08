@@ -107,7 +107,7 @@ microtonal::Settings Processor::microSettingsLocked() const {
     s.gate = param("gate");
     s.humanize = param("humanize");
     s.crossover = param("crossover");
-    s.phraseType = juce::jlimit(0, 2, int(param("phraseType")));
+    s.phraseType = phraseTypeSetting();
     s.mode = juce::jlimit(0, 2, int(param("mode")));
     s.lockRhythm = param("lockRhythm") > 0.5f;
     s.tempo = param("tempo");
@@ -159,7 +159,11 @@ void Processor::writeSharedSettings(const microtonal::Settings& s, const microto
     number("gate", s.gate, current.gate);
     number("humanize", s.humanize, current.humanize);
     number("crossover", s.crossover, current.crossover);
-    number("phraseType", s.phraseType, current.phraseType);
+    if (s.phraseType != current.phraseType) {
+        setParameter("arpeggio", s.phraseType == 3 ? 1.0f : 0.0f);
+        if (s.phraseType < 3)
+            setParameter("phraseType", float(s.phraseType));
+    }
     number("mode", s.mode, current.mode);
     number("tempo", std::clamp(s.tempo, 40.0, 240.0), current.tempo);
     flag("lockRhythm", s.lockRhythm, current.lockRhythm);

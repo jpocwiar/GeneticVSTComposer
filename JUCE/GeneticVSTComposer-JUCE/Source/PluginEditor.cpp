@@ -263,7 +263,7 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     attach(mode, "mode");
     addAndMakeVisible(phraseType);
     phraseType.addItemList(
-        {juce::String::fromUTF8("Riff ½ bar"), "Riff 1 bar", "Riff 2 bars", "Motif", "Melody"}, 1);
+        {juce::String::fromUTF8("Riff ½ bar"), "Riff 1 bar", "Riff 2 bars", "Motif", "Melody", "Arpeggio"}, 1);
     phraseType.onChange = [this] {
         if (phraseType.getSelectedId() > 0)
             processor.setPhraseMenu(phraseType.getSelectedId());
@@ -272,7 +272,8 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     phraseType.setTooltip(
         "Riff: a short hook whose cell of half a bar, one bar or two bars repeats. Motif: a "
         "recognisable idea with small changes. Melody: a longer phrase with development and an "
-        "ending.");
+        "ending. Arpeggio: a short pattern over the chord tones that runs on the grid, starts again "
+        "at every bar line and follows the chords.");
     addAndMakeVisible(melodyTab);
     addAndMakeVisible(chordsTab);
     addAndMakeVisible(composeTab);
@@ -974,7 +975,8 @@ void Editor::applyInterfaceLanguage() {
     };
     translateChoices(scale, GeneticVSTComposerJUCEAudioProcessor::extendedScaleNames());
     translateChoices(bars, {"1 bar", "2 bars", "3 bars", "4 bars", "6 bars", "8 bars", "12 bars", "16 bars"});
-    translateChoices(phraseType, {juce::String::fromUTF8("Riff ½ bar"), "Riff 1 bar", "Riff 2 bars", "Motif", "Melody"});
+    translateChoices(phraseType,
+                     {juce::String::fromUTF8("Riff ½ bar"), "Riff 1 bar", "Riff 2 bars", "Motif", "Melody", "Arpeggio"});
     translateChoices(mode, processor.parameters.getParameter("mode")->getAllValueStrings());
     translateChoices(quality, processor.parameters.getParameter("quality")->getAllValueStrings());
     harmony.changeItemText(1, tr("Scale only"));
