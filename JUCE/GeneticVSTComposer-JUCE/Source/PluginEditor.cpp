@@ -278,14 +278,14 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     addAndMakeVisible(systemSelector);
     systemSelector.setComponentID("system-selector");
     systemSelector.addItem("12-TET", 1);
-    for (const auto& choice : theory::microtonalModule().systems())
+    for (const auto& choice : theory::generalModule().systems())
         systemSelector.addItem(juce::String(choice.name), 100 + choice.tuning.divisions);
     systemSelector.addItem("Other tunings...", 2);
     systemSelector.setSelectedId(1, juce::dontSendNotification);
     systemSelector.onChange = [this] { chooseSystem(); };
     // Pitch settings of the microtonal module for the Melody page in another system (D5).
     for (auto* c : std::initializer_list<juce::Component*>{&tuningButton, &copyMelody, &pitchRule, &tuningPreset,
-                                                           &palettePreset, &consonance, &octaves, &baseHz,
+                                                           &tonicBox, &scaleBox, &consonance, &octaves, &baseHz,
                                                            &divisions, &ratiosEntry, &degreeEntry, &applyRatios,
                                                            &applyDegrees})
         addChildComponent(*c);
@@ -296,21 +296,22 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     pitchRule.setComponentID("pitch-rule");
     pitchRule.onChange = [this] {
         auto s = processor.microtonalSettings();
-        s.grammar = static_cast<microtonal::PitchGrammar>(juce::jlimit(0, 2, pitchRule.getSelectedId() - 1));
+        s.grammar = static_cast<microtonal::PitchGrammar>(juce::jlimit(0, 3, pitchRule.getSelectedId() - 1));
         commitTuning(s);
     };
     tuningPreset.setComponentID("tuning-preset");
     tuningPreset.onChange = [this] { chooseTuningPreset(); };
-    palettePreset.setComponentID("degree-palette-preset");
-    palettePreset.onChange = [this] {
-        auto s = processor.microtonalSettings();
-        const int id = palettePreset.getSelectedId();
-        std::string error;
-        if (id == 1)
-            s.paletteCount = 0;
-        else if (id == 99 || !microtonal::setGeneratedPalette(s, id, error))
-            return;
-        commitTuning(s);
+    tonicBox.setComponentID("tuned-tonic");
+    tonicBox.onChange = [this] {
+        const int tonic = tonicBox.getSelectedId() - 1;
+        if (tonic >= 0)
+            chooseScale(scaleIdOf(processor.microtonalSettings()), tonic);
+    };
+    scaleBox.setComponentID("tuned-scale");
+    scaleBox.onChange = [this] {
+        const int item = scaleBox.getSelectedId();
+        if (item >= 1 && item <= int(shownScaleIds.size()))
+            chooseScale(shownScaleIds[size_t(item - 1)], processor.microtonalSettings().tonic);
     };
     consonance.setComponentID("character-consonance");
     consonance.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
@@ -354,8 +355,7 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
         const auto next = pitch::edo(int(divisions.getValue()));
         if (s.tuning.rational || pitch::sameTuning(s.tuning, next))
             return;
-        s.tuning = next;
-        s.paletteCount = 0;
+        retune(s, next);
         commitTuning(s);
     };
     ratiosEntry.setComponentID("tuning-ratios");
@@ -1024,7 +1024,7 @@ void Editor::applyInterfaceLanguage() {
     copyMelody.setTooltip(tr("Copy the selected phrase into the next free variation. Each pitch moves to the nearest allowed degree of this tuning. Timing, accents and locks carry over."));
     text(applyRatios, "Apply");
     text(applyDegrees, "Use degrees");
-    tuningButton.setTooltip(tr("Tuning of the next generation. Open the starting points, a custom EDO, exact ratios and the degree palette."));
+    tuningButton.setTooltip(tr("Tuning of the next generation. Open the starting points, a custom EDO, exact ratios and custom degrees."));
     octaves.setTooltip(tr("Pitch range of the next search, in octaves above the base pitch."));
     baseHz.setTooltip(tr("Frequency of degree 0. Existing phrases keep their own base pitch."));
     divisions.setTooltip(tr("Equal steps per octave of a custom EDO."));
@@ -1207,12 +1207,8 @@ void Editor::paint(juce::Graphics& g) {
         return;
     }
     label(g, "COMPOSITION", {36, 105, 95, 18}, true);
-    if (tunedPage) {
-        label(g, "Tuning", {36, 131, 230, 16});
-    } else {
-        label(g, "Root", {36, 131, 62, 16});
-        label(g, "Scale", {108, 131, 168, 16});
-    }
+    label(g, tunedPage ? "Tonic" : "Root", {36, 131, 62, 16});
+    label(g, "Scale", {108, 131, 168, 16});
     if (selectedTrack == 0) {
         label(g, "Length", {36, 188, 74, 16});
         label(g, "Grid", {118, 188, 66, 16});
@@ -1455,7 +1451,9 @@ void Editor::resized() {
     bendRange.setBounds(x + 666, 603, mw - 678, 26);
     microInfo.setBounds(x + 12, 636, mw - 238, 31);
     openFullTuning.setBounds(x + mw - 214, 638, 202, 26);
-    tuningButton.setBounds(36, 151, 230, 30);
+    tuningButton.setBounds(138, 99, 128, 30);
+    tonicBox.setBounds(36, 151, 62, 30);
+    scaleBox.setBounds(108, 151, 168, 30);
     pitchRule.setBounds(36, 358, 230, 30);
     consonance.setBounds(115, 502, 72, 60);
     octaves.setBounds(32, 679, 116, 24);
@@ -1465,9 +1463,8 @@ void Editor::resized() {
     divisions.setBounds(x + 316, 603, 180, 26);
     ratiosEntry.setBounds(x + 316, 602, 240, 28);
     applyRatios.setBounds(x + 562, 602, 74, 28);
-    palettePreset.setBounds(x + 88, 638, 220, 28);
-    degreeEntry.setBounds(x + 316, 638, 200, 28);
-    applyDegrees.setBounds(x + 522, 638, 110, 28);
+    degreeEntry.setBounds(x + 88, 638, 220, 28);
+    applyDegrees.setBounds(x + 316, 638, 110, 28);
     if (tunedPage)
         microOutput.setBounds(x + mw - 214, 602, 202, 28);
     customSearch.setBounds(36, 480, 230, 28);
@@ -1609,13 +1606,11 @@ void Editor::showMicrotonalChords() {
 void Editor::chooseSystem() {
     const int id = systemSelector.getSelectedId();
     if (id > 100) {
-        // A palette belongs to its tuning, so a new EDO starts with every degree.
         const auto current = processor.microtonalTuning();
         const auto next = pitch::edo(id - 100);
         if (!pitch::sameTuning(current, next)) {
             auto settings = processor.microtonalSettings();
-            settings.tuning = next;
-            settings.paletteCount = 0;
+            retune(settings, next);
             if (auto result = processor.setMicrotonalSettings(settings); result.failed()) {
                 status.setText(tr(result.getErrorMessage()), juce::dontSendNotification);
                 updateSystemControls();
@@ -1816,8 +1811,11 @@ juce::String Editor::tuningDescription(const microtonal::Settings& s) const {
     const char* rules[]{"Simple ratios favour intervals close to small whole-number frequency ratios.",
                         "Scale steps favour neighbouring tones in melodies and alternate degrees in chords.",
                         "Harmonic series favours intervals and chord tones near the overtones of a shared "
-                        "fundamental."};
-    return tr(rules[juce::jlimit(0, 2, int(s.grammar))]);
+                        "fundamental.",
+                        "Scale and tonic gives the phrase a tonal centre: strong beats favour degrees that sound "
+                        "stable above the tonic, melodies move by scale steps and end on the tonic. Consonance "
+                        "is harmonic entropy."};
+    return tr(rules[juce::jlimit(0, 3, int(s.grammar))]);
 }
 void Editor::syncTuningControls() {
     shownTuningRevision = processor.microtonalRevision();
@@ -1836,17 +1834,20 @@ void Editor::syncTuningControls() {
         tuningPreset.addItem(tr("Custom EDO"), 101);
         tuningPreset.addItem(tr("Exact ratios"), 102);
         pitchRule.clear(juce::dontSendNotification);
-        pitchRule.addItemList({tr("Simple ratios"), tr("Scale steps"), tr("Harmonic series")}, 1);
-        palettePreset.clear(juce::dontSendNotification);
-        palettePreset.addItem(tr("All degrees"), 1);
-        palettePreset.addItem(tr("5 degrees from fifths"), 5);
-        palettePreset.addItem(tr("7 degrees from fifths"), 7);
-        palettePreset.addItem(tr("Custom degrees"), 99);
-        palettePreset.setItemEnabled(99, false);
+        // The rule of new sessions first; ids stay the saved rule + 1.
+        pitchRule.addItem(tr("Scale and tonic"), 4);
+        pitchRule.addItem(tr("Simple ratios"), 1);
+        pitchRule.addItem(tr("Scale steps"), 2);
+        pitchRule.addItem(tr("Harmonic series"), 3);
         degreeEntry.setTextToShowWhenEmpty(tr("All degrees"), muted);
-        degreeEntry.setTooltip(tr("Octave-relative degree numbers, starting at 0. Example in 19-EDO: 0 3 6 8 11 14 17. "
-                                  "Empty uses the complete pitch space. Applies to the next search; locked notes "
-                                  "retain their pitches."));
+        degreeEntry.setTooltip(tr("Degree numbers above the tonic within an octave, starting at 0. Example in 19-EDO: "
+                                  "0 3 6 8 11 14 17. Empty uses the complete pitch space. Applies to the next search; "
+                                  "locked notes retain their pitches."));
+        tonicBox.setTooltip(tr("The degree the scale starts on. Phrases end on it and resolving chords contain it. "
+                               "Applies to the next search."));
+        scaleBox.setTooltip(tr("Scales of this tuning: Western scales where the tuning has letter names, scales "
+                               "with two step sizes (MOS) and the harmonic series. Applies to the next search; "
+                               "custom degrees are entered on the Tuning / MIDI page."));
         ratiosEntry.setTooltip(tr("2-72 increasing fractions from 1/1 to below 2/1. The octave repeats automatically."));
         consonance.setTooltip(tr("Reward proximity to simple frequency ratios. A harmonic-timbre heuristic, not a "
                                  "universal measure of beauty."));
@@ -1856,17 +1857,7 @@ void Editor::syncTuningControls() {
     tuningPreset.setSelectedId(s.tuning.rational ? 102 : listed ? s.tuning.divisions : 101,
                                juce::dontSendNotification);
     pitchRule.setSelectedId(int(s.grammar) + 1, juce::dontSendNotification);
-    int paletteId = s.paletteCount ? 99 : 1;
-    for (int tones : {5, 7}) {
-        auto generated = s;
-        std::string error;
-        const bool available = microtonal::setGeneratedPalette(generated, tones, error);
-        palettePreset.setItemEnabled(tones, available);
-        if (available && s.paletteCount == tones &&
-            std::equal(s.palette.begin(), s.palette.begin() + tones, generated.palette.begin()))
-            paletteId = tones;
-    }
-    palettePreset.setSelectedId(paletteId, juce::dontSendNotification);
+    syncScaleControls(s);
     if (!degreeEntry.hasKeyboardFocus(true))
         degreeEntry.setText(juce::String(microtonal::degreePaletteText(s)), false);
     if (s.tuning.rational && !ratiosEntry.hasKeyboardFocus(true))
@@ -1875,11 +1866,9 @@ void Editor::syncTuningControls() {
     octaves.setValue(s.octaves, juce::dontSendNotification);
     baseHz.setValue(s.baseHz, juce::dontSendNotification);
     consonance.setValue(s.consonance, juce::dontSendNotification);
-    composer::Clip shown;
-    shown.tuning = s.tuning;
-    tuningButton.setButtonText(systemName(shown) + (s.paletteCount ? "  /  " + juce::String(s.paletteCount) + " " +
-                                                                         tr("degrees")
-                                                                   : juce::String()));
+    // The scale shows the palette now; the button names the tuning, also 12-EDO at another base.
+    tuningButton.setButtonText(s.tuning.rational ? juce::String(s.tuning.divisions) + "/oct"
+                                                 : juce::String(s.tuning.divisions) + "-EDO");
     pitchRule.setTooltip(tuningDescription(s));
     if (workflowPage == 5)
         workflowInfo.setText(tuningDescription(s), juce::dontSendNotification);
@@ -1889,6 +1878,120 @@ void Editor::commitTuning(const microtonal::Settings& s) {
     shownTuningRevision = ~uint64_t{0};
     report(processor.setMicrotonalSettings(s));
 }
+void Editor::syncScaleControls(const microtonal::Settings& s) {
+    const int language = processor.interfaceLanguageIndex();
+    if (!pitch::sameTuning(shownScaleTuning, s.tuning) || shownScaleBase != s.baseHz ||
+        shownScaleLanguage != language) {
+        shownScaleTuning = s.tuning;
+        shownScaleBase = s.baseHz;
+        shownScaleLanguage = language;
+        // Each tonic spelled as the tonic of its own scale (D11): degree numbers or ratios when the
+        // tuning has no letter names.
+        tonicBox.clear(juce::dontSendNotification);
+        for (int degree = 0; degree < s.tuning.divisions; ++degree)
+            tonicBox.addItem(juce::String(pitch::noteName(s.tuning, s.baseHz, degree, degree, false)), degree + 1);
+        // Western scales, then a submenu per MOS family, then the harmonic series and every degree.
+        scaleBox.clear(juce::dontSendNotification);
+        shownScaleIds.clear();
+        auto* root = scaleBox.getRootMenu();
+        const auto catalog = theory::generalModule().scales(s.tuning);
+        auto add = [&](juce::PopupMenu& menu, const std::string& id, const juce::String& text) {
+            shownScaleIds.push_back(id);
+            menu.addItem(int(shownScaleIds.size()), text);
+        };
+        bool heading = false;
+        for (const auto& scale : catalog)
+            if (scale.group == pitch::ScaleGroup::western) {
+                if (!std::exchange(heading, true))
+                    root->addSectionHeader(tr("Western scales"));
+                add(*root, scale.id, tr(scale.name));
+            }
+        // A family is "mos:period:generator:size"; two families with one name (53-EDO has two
+        // pentatonics) also show their generator, e.g. 22\53.
+        const auto familyOf = [](const std::string& id) { return id.substr(0, id.find_last_of(':')); };
+        const auto titleOf = [this](const pitch::Scale& s) {
+            return s.name == s.family ? juce::String(s.family) : tr(s.name) + "  " + s.family;
+        };
+        std::vector<std::string> families;
+        std::vector<juce::String> titles;
+        for (const auto& scale : catalog)
+            if (scale.group == pitch::ScaleGroup::mos &&
+                std::find(families.begin(), families.end(), familyOf(scale.id)) == families.end()) {
+                families.push_back(familyOf(scale.id));
+                titles.push_back(titleOf(scale));
+            }
+        if (!families.empty())
+            root->addSectionHeader(tr("Two step sizes (MOS)"));
+        for (size_t f = 0; f < families.size(); ++f) {
+            auto title = titles[f];
+            if (std::count(titles.begin(), titles.end(), titles[f]) > 1) {
+                const auto parts = juce::StringArray::fromTokens(juce::String(families[f]), ":", "");
+                title << "  (" << parts[2] << "\\" << s.tuning.divisions << ")";
+            }
+            juce::PopupMenu family;
+            for (const auto& mode : catalog)
+                if (mode.group == pitch::ScaleGroup::mos && familyOf(mode.id) == families[f])
+                    add(family, mode.id, title + "  " + mode.pattern);
+            root->addSubMenu(title, family);
+        }
+        root->addSeparator();
+        for (const auto& scale : catalog)
+            if (scale.group == pitch::ScaleGroup::harmonic || scale.group == pitch::ScaleGroup::all)
+                add(*root, scale.id, tr(scale.name));
+        add(*root, "custom", tr("Custom degrees"));
+        scaleBox.setItemEnabled(int(shownScaleIds.size()), false);
+    }
+    auto found = std::find(shownScaleIds.begin(), shownScaleIds.end(), scaleIdOf(s));
+    if (found == shownScaleIds.end()) {
+        // A scale the catalog lists under another entry, e.g. Major in 7-EDO is All degrees.
+        std::vector<int> degrees(s.palette.begin(), s.palette.begin() + s.paletteCount);
+        if (degrees.empty())
+            for (int degree = 0; degree < s.tuning.divisions; ++degree)
+                degrees.push_back(degree);
+        if (const auto scale = pitch::identifyScale(s.tuning, degrees))
+            found = std::find(shownScaleIds.begin(), shownScaleIds.end(), scale->id);
+    }
+    scaleBox.setSelectedId(found != shownScaleIds.end() ? int(found - shownScaleIds.begin()) + 1
+                                                        : int(shownScaleIds.size()),
+                           juce::dontSendNotification);
+    tonicBox.setSelectedId(s.tonic + 1, juce::dontSendNotification);
+}
+std::string Editor::scaleIdOf(const microtonal::Settings& s) const {
+    if (auto id = processor.microtonalScale(); !id.empty())
+        return id;
+    if (s.paletteCount == 0)
+        return "all";
+    const std::vector<int> degrees(s.palette.begin(), s.palette.begin() + s.paletteCount);
+    if (const auto scale = pitch::identifyScale(s.tuning, degrees))
+        return scale->id;
+    return "custom";
+}
+void Editor::chooseScale(const std::string& id, int tonic) {
+    shownTuningRevision = ~uint64_t{0};
+    report(processor.setMicrotonalScale(id, tonic));
+}
+// A palette belongs to its tuning. The scale stays when the new tuning offers it (Major from 19-
+// to 31-EDO) and the tonic moves to the nearest degree; otherwise every degree is available.
+void Editor::retune(microtonal::Settings& s, const pitch::Tuning& next) const {
+    const double tonicCents = pitch::cents(s.tuning, s.tonic);
+    const auto distance = [tonicCents](double cents) {
+        const double d = std::fmod(std::abs(cents - tonicCents), 1200.0);
+        return std::min(d, 1200.0 - d);
+    };
+    const auto id = scaleIdOf(s);
+    s.tuning = next;
+    s.tonic = 0;
+    for (int degree = 1; degree < next.divisions; ++degree)
+        if (distance(pitch::cents(next, degree)) < distance(pitch::cents(next, s.tonic)) - 1e-9)
+            s.tonic = degree;
+    s.palette.fill(0);
+    s.paletteCount = 0;
+    const auto scale = id == "custom" ? std::nullopt : pitch::findScale(next, id);
+    if (scale && scale->group != pitch::ScaleGroup::all && int(scale->degrees.size()) < next.divisions) {
+        std::copy(scale->degrees.begin(), scale->degrees.end(), s.palette.begin());
+        s.paletteCount = int(scale->degrees.size());
+    }
+}
 void Editor::chooseTuningPreset() {
     auto s = processor.microtonalSettings();
     const int id = tuningPreset.getSelectedId();
@@ -1896,28 +1999,32 @@ void Editor::chooseTuningPreset() {
     // Leaving exact ratios keeps the last applied ratios for the way back, not an unfinished edit.
     if (s.tuning.rational && id != 102)
         ratiosEntry.setText(juce::String(microtonal::ratioText(s.tuning)), false);
+    // Starting points bring their own palette on degree 0.
     if (id == 201 || id == 202) {
         s.tuning = pitch::edo(id == 201 ? 19 : 31);
         s.grammar = id == 201 ? microtonal::PitchGrammar::scaleSteps : microtonal::PitchGrammar::harmonicSeries;
         s.paletteCount = 0;
+        s.tonic = 0;
         if (id == 201)
             microtonal::setGeneratedPalette(s, 7, error);
     } else if (id == 203 || id == 204) {
         if (!microtonal::parseRatios(id == 203 ? "1/1 9/8 5/4 4/3 3/2 5/3 15/8" : "1/1 5/4 3/2 7/4", s.tuning, error))
             return;
         s.paletteCount = 0;
+        s.tonic = 0;
         s.grammar = id == 203 ? microtonal::PitchGrammar::scaleSteps : microtonal::PitchGrammar::harmonicSeries;
     } else if (id == 102) {
         if (s.tuning.rational)
             return;
         // Exact ratios start from the ratios last shown here.
-        if (!microtonal::parseRatios(ratiosEntry.getText().toStdString(), s.tuning, error)) {
+        auto next = s.tuning;
+        if (!microtonal::parseRatios(ratiosEntry.getText().toStdString(), next, error)) {
             processor.setStatus("Invalid ratios: start at 1/1; use increasing fractions below 2/1.");
             syncTuningControls();
             refresh();
             return;
         }
-        s.paletteCount = 0;
+        retune(s, next);
     } else if (id == 101 || (id >= 2 && id <= 72)) {
         const auto next = pitch::edo(id == 101 ? int(divisions.getValue()) : id);
         if (pitch::sameTuning(s.tuning, next)) {
@@ -1925,8 +2032,7 @@ void Editor::chooseTuningPreset() {
             updatePitchControls();
             return;
         }
-        s.tuning = next;
-        s.paletteCount = 0;
+        retune(s, next);
     } else {
         return;
     }
@@ -1942,8 +2048,7 @@ void Editor::applyRatioText() {
         return;
     }
     if (!microtonal::sameTuning(s.tuning, t))
-        s.paletteCount = 0;
-    s.tuning = t;
+        retune(s, t);
     commitTuning(s);
 }
 void Editor::applyDegreeText() {
@@ -1961,8 +2066,8 @@ void Editor::updatePitchControls() {
     const bool western = melody && !tunedPage, tuned = melody && tunedPage;
     for (auto* c : std::initializer_list<juce::Component*>{&root, &scale, &harmony, &microEnabled})
         c->setVisible(western);
-    tuningButton.setVisible(tuned);
-    pitchRule.setVisible(tuned);
+    for (auto* c : std::initializer_list<juce::Component*>{&tuningButton, &tonicBox, &scaleBox, &pitchRule})
+        c->setVisible(tuned);
     if (tunedPage)
         for (auto* c : std::initializer_list<juce::Component*>{&knobs[4], &knobs[8], &low, &high, &buildFamily,
                                                                &newRole, &familyBass})
@@ -1975,7 +2080,7 @@ void Editor::updatePitchControls() {
     for (auto* c : std::initializer_list<juce::Component*>{&tuning, &bendRange, &microInfo, &openFullTuning})
         c->setVisible(tuningPage && !tunedPage);
     microOutput.setVisible(tuningPage);
-    for (auto* c : std::initializer_list<juce::Component*>{&tuningPreset, &palettePreset, &degreeEntry, &applyDegrees})
+    for (auto* c : std::initializer_list<juce::Component*>{&tuningPreset, &degreeEntry, &applyDegrees})
         c->setVisible(tuningPage && tunedPage);
     divisions.setVisible(tuningPage && tunedPage && !tunedRational);
     ratiosEntry.setVisible(tuningPage && tunedPage && tunedRational);
@@ -2220,9 +2325,12 @@ void Editor::refresh() {
             shownHarmony = currentHarmony;
         }
         snap.setEnabled(true);
-        snap.setTooltip("Fit melody pitches to the selected scale during playback and export, keeping "
-                        "microtonal offsets. This can change borrowed chord tones. Turn off to hear "
-                        "the generator's original pitches.");
+        snap.setTooltip(tunedPage ? "Fit melody pitches to the selected scale of this tuning during playback and "
+                                    "export, also after moving the phrase with keys 60 and up. Turn off to hear "
+                                    "the phrase's original degrees."
+                                  : "Fit melody pitches to the selected scale during playback and export, keeping "
+                                    "microtonal offsets. This can change borrowed chord tones. Turn off to hear "
+                                    "the generator's original pitches.");
         shownRevision = version;
         shownSlot = slot;
         resized();

@@ -1,3 +1,4 @@
+#include "PitchTheory.h"
 #include "PlaybackHelpers.h"
 #include "PluginProcessor.h"
 #include "TuningState.h"
@@ -12,7 +13,7 @@ bool sameSearchSettings(const microtonal::Settings& a, const microtonal::Setting
                         s.octaves, s.population, s.generations, s.seed, s.bars, s.numerator, s.denominator,
                         s.division, s.groups, s.groupCount, s.groupUnit, s.phraseType, s.mode, s.dynamics,
                         s.syncopation, s.space, s.arousal, s.weirdness, s.crossover, s.lockRhythm,
-                        s.palette, s.paletteCount, s.grammar);
+                        s.palette, s.paletteCount, s.grammar, s.tonic);
     };
     return microtonal::sameTuning(a.tuning, b.tuning) && inputs(a) == inputs(b);
 }
@@ -196,9 +197,48 @@ Processor::MicrotonalWorkspace Processor::microtonalSnapshot() const {
         copy.variations[size_t(i)] = microMelodyLocked(i);
     copy.clip = copy.variations[size_t(copy.selected)];
     copy.chords = microChordsLocked();
+    copy.scale = microModule.scale;
     if (copy.selected != selected.load())
         copy.stats.best = evaluateMelody(copy.clip, copy.chords, copy.settings);
     return copy;
+}
+namespace {
+// Whether a palette is exactly this catalog scale. A scale of every degree (all degrees, or Major
+// in 7-EDO) is also the empty palette.
+bool paletteIs(const microtonal::Settings& s, const pitch::Scale& scale) {
+    if ((scale.group == pitch::ScaleGroup::all || int(scale.degrees.size()) == s.tuning.divisions) &&
+        s.paletteCount == 0)
+        return true;
+    return int(scale.degrees.size()) == s.paletteCount &&
+           std::equal(scale.degrees.begin(), scale.degrees.end(), s.palette.begin());
+}
+} // namespace
+juce::Result Processor::setMicrotonalScale(const std::string& scaleId, int tonic) {
+    auto s = microtonalSettings();
+    if (tonic < 0 || tonic >= s.tuning.divisions)
+        return juce::Result::fail("Choose a tonic of this tuning.");
+    s.tonic = tonic;
+    if (scaleId != "custom") {
+        const auto scale = pitch::findScale(s.tuning, scaleId);
+        if (!scale)
+            return juce::Result::fail("This tuning has no such scale.");
+        s.palette.fill(0);
+        s.paletteCount = 0;
+        if (scale->group != pitch::ScaleGroup::all && int(scale->degrees.size()) < s.tuning.divisions) {
+            std::copy(scale->degrees.begin(), scale->degrees.end(), s.palette.begin());
+            s.paletteCount = int(scale->degrees.size());
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(documentMutex);
+        microModule.scale = scaleId == "custom" ? std::string() : scaleId;
+    }
+    const auto result = setMicrotonalSettings(s);
+    if (result.failed()) {
+        std::lock_guard<std::mutex> lock(documentMutex);
+        microModule.scale.clear();
+    }
+    return result;
 }
 void Processor::applyMicroPadSelectionLocked() {
     const auto choice = microPadSelection.load();
@@ -448,6 +488,13 @@ juce::Result Processor::setMicrotonalSettingsLocked(const microtonal::Settings& 
         stored.beats = microtonal::phraseLength(s);
     }
     microModule.settings = stored;
+    // A palette edited elsewhere, or another tuning, no longer is the chosen scale. Custom degrees
+    // are not a catalog scale, so the palette alone describes them.
+    if (!microModule.scale.empty()) {
+        const auto scale = pitch::findScale(stored.tuning, microModule.scale);
+        if (!scale || !paletteIs(stored, *scale))
+            microModule.scale.clear();
+    }
     groups = s.groups;
     groupCount = s.groupCount;
     groupUnit = s.groupUnit;
@@ -1057,6 +1104,11 @@ juce::ValueTree Processor::microtonalStateLocked() const {
     settings.setProperty("evolveEachLoop", s.evolveEachLoop, nullptr);
     settings.setProperty("degrees", juce::String(microtonal::degreePaletteText(s)), nullptr);
     settings.setProperty("pitchGrammar", static_cast<int>(s.grammar), nullptr);
+    // Stage 1 settings appear only when used, so earlier sessions save byte for byte as before.
+    if (s.tonic != 0)
+        settings.setProperty("tonic", s.tonic, nullptr);
+    if (!microModule.scale.empty())
+        settings.setProperty("scale", juce::String(microModule.scale), nullptr);
     settings.addChild(tuningState(s.tuning), -1, nullptr);
     root.addChild(settings, -1, nullptr);
     const auto& cs = microModule.chordSettings;
@@ -1129,7 +1181,7 @@ bool Processor::readMicrotonalState(const juce::ValueTree& root, MicrotonalModul
     const juce::var grammar = state.getProperty("pitchGrammar", 0);
     // XML restores numeric ValueTree properties as strings. Accept only the canonical enum IDs.
     const auto grammarId = grammar.toString();
-    if (grammarId != "0" && grammarId != "1" && grammarId != "2")
+    if (grammarId != "0" && grammarId != "1" && grammarId != "2" && grammarId != "3")
         return false;
     s.grammar = static_cast<microtonal::PitchGrammar>(grammarId.getIntValue());
     {
@@ -1142,6 +1194,21 @@ bool Processor::readMicrotonalState(const juce::ValueTree& root, MicrotonalModul
         if (!composer::parseGrouping(state.getProperty("groups").toString().toStdString(), s.groups,
                                      s.groupCount, error))
             return false;
+    }
+    {
+        // XML restores numbers as strings; accept only a plain degree of this tuning.
+        const auto tonic = state.getProperty("tonic", 0).toString();
+        if (tonic.isEmpty() || !tonic.containsOnly("0123456789") || tonic.length() > 2)
+            return false;
+        s.tonic = tonic.getIntValue();
+        workspace.scale = state.getProperty("scale", "").toString().toStdString();
+        // A scale this build does not know, or one the palette no longer matches, falls back to
+        // the palette, which stays as saved.
+        if (!workspace.scale.empty()) {
+            const auto scale = pitch::findScale(s.tuning, workspace.scale);
+            if (!scale || !paletteIs(s, *scale))
+                workspace.scale.clear();
+        }
     }
     if (!microtonal::valid(s))
         return false;

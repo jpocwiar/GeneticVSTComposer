@@ -93,12 +93,23 @@ class GeneticVSTComposerJUCEAudioProcessorEditor : public juce::AudioProcessorEd
     juce::Label archiveNotice;
     juce::TextButton archiveSwap{"Swap"}, archiveDelete{"Delete"};
     // The Melody page in another system shows the module's pitch settings where 12-TET shows its
-    // own (D5): the tuning replaces root and scale, the rule replaces harmony, consonance replaces
-    // tension, octaves and base pitch replace the note range, and Copy replaces Build family.
-    // The Tuning / MIDI page holds the starting points, a custom EDO, exact ratios and degrees.
+    // own (D5): Tonic and Scale of the tuning replace Root and Scale, the rule replaces harmony,
+    // consonance replaces tension, octaves and base pitch replace the note range, and Copy
+    // replaces Build family. The tuning button takes the place of Microtones and opens the
+    // Tuning / MIDI page: starting points, a custom EDO, exact ratios and custom degrees.
     bool tunedPage = false, tunedRational = false;
     juce::TextButton tuningButton, copyMelody{"Copy into this tuning"};
-    juce::ComboBox pitchRule, tuningPreset, palettePreset;
+    juce::ComboBox pitchRule, tuningPreset, tonicBox, scaleBox;
+    // Item i + 1 of scaleBox is shownScaleIds[i]. Both lists are rebuilt only when the tuning, its
+    // base or the language changes.
+    std::vector<std::string> shownScaleIds;
+    pitch::Tuning shownScaleTuning;
+    double shownScaleBase = -1;
+    int shownScaleLanguage = -1;
+    void syncScaleControls(const microtonal::Settings&);
+    void chooseScale(const std::string& id, int tonic);
+    std::string scaleIdOf(const microtonal::Settings&) const;
+    void retune(microtonal::Settings&, const pitch::Tuning&) const;
     juce::Slider consonance, octaves, baseHz, divisions;
     juce::TextEditor ratiosEntry, degreeEntry;
     juce::TextButton applyRatios{"Apply"}, applyDegrees{"Use degrees"};

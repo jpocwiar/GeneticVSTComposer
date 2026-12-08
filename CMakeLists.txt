@@ -10,6 +10,7 @@ include(CTest)
 set(SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/JUCE/GeneticVSTComposer-JUCE/Source")
 add_library(composer_engine STATIC "${SOURCE_DIR}/ComposerEngine.cpp"
     "${SOURCE_DIR}/TuningSystem.cpp" "${SOURCE_DIR}/TuningSystem.h"
+    "${SOURCE_DIR}/PitchTheory.cpp" "${SOURCE_DIR}/PitchTheory.h"
     "${SOURCE_DIR}/ChordGenerator.cpp" "${SOURCE_DIR}/ChordGenerator.h"
     "${SOURCE_DIR}/MelodyAdaptation.cpp"
     "${SOURCE_DIR}/RiffFamily.cpp"
@@ -17,7 +18,7 @@ add_library(composer_engine STATIC "${SOURCE_DIR}/ComposerEngine.cpp"
     "${SOURCE_DIR}/CompositionTools.cpp" "${SOURCE_DIR}/CompositionTools.h"
     "${SOURCE_DIR}/MicrotonalEngine.cpp" "${SOURCE_DIR}/MicrotonalEngine.h"
     "${SOURCE_DIR}/TheoryModule.cpp" "${SOURCE_DIR}/TheoryModule.h"
-    "${SOURCE_DIR}/WesternModule.cpp" "${SOURCE_DIR}/MicrotonalModule.cpp"
+    "${SOURCE_DIR}/WesternModule.cpp" "${SOURCE_DIR}/GeneralModule.cpp"
     "${SOURCE_DIR}/HarmonicSearch.h" "${SOURCE_DIR}/HarmonyModelData.h")
 target_include_directories(composer_engine PUBLIC "${SOURCE_DIR}")
 set_target_properties(composer_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -32,6 +33,9 @@ if(BUILD_TESTING)
     target_link_libraries(golden_tests PRIVATE composer_engine)
     add_test(NAME golden COMMAND golden_tests "${CMAKE_CURRENT_SOURCE_DIR}/tests/golden")
     set_tests_properties(golden PROPERTIES SKIP_RETURN_CODE 77)
+    add_executable(pitch_theory_tests tests/PitchTheoryTests.cpp)
+    target_link_libraries(pitch_theory_tests PRIVATE composer_engine)
+    add_test(NAME pitch_theory COMMAND pitch_theory_tests)
     add_executable(theory_module_tests tests/TheoryModuleTests.cpp)
     target_link_libraries(theory_module_tests PRIVATE composer_engine)
     add_test(NAME theory_modules COMMAND theory_module_tests)
@@ -143,6 +147,7 @@ if(BUILD_TESTING)
         tests/BankPresetTests.cpp
         tests/MicrotonalLabTests.cpp
         tests/MicrotonalTests.cpp tests/UsabilityTests.cpp tests/ChordPluginTests.cpp tests/ChordPanelTests.cpp tests/PlaybackArchitectureTests.cpp tests/PhraseLayerPlaybackTests.cpp tests/RenderMusicalExamples.cpp
+        tests/ListeningSet.cpp
         tests/RealtimeTests.cpp tests/AllocationGuard.cpp tests/ProcessorRegressionTests.cpp
         tests/CompositionPanelTests.cpp tests/CompositionWorkflowTests.cpp tests/CompositionPlaybackTests.cpp
         tests/AiMidiProviderTests.cpp tests/PluginGoldenTests.cpp)

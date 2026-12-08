@@ -49,6 +49,7 @@ void renderCompositionPanelPreviews(const juce::File&);
 void renderMusicalControlPreviews(const juce::File&);
 void renderMusicalExamples(const juce::File&);
 void renderHarmonyExamples(const juce::File&, bool controls);
+void renderListeningSet(const juce::File&);
 void makeGoldenFixtures(const juce::File&);
 int runPluginGolden(const juce::File&, bool write);
 // Diagnostic, not part of CTest: loads every .genetic file in a directory the way Open... does and
@@ -149,6 +150,16 @@ int main(int argc, char** argv) {
                 return 0;
             }
             return runPluginGolden(juce::File(argv[2]), argc > 3 && std::string(argv[3]) == "--write");
+        } catch (const std::exception& e) {
+            std::cerr << "FAILED: " << e.what() << "\n";
+            return 1;
+        }
+    }
+    if (requested == "listening") {
+        require(argc == 3, "the listening set requires an output directory");
+        try {
+            renderListeningSet(juce::File(argv[2]));
+            return 0;
         } catch (const std::exception& e) {
             std::cerr << "FAILED: " << e.what() << "\n";
             return 1;

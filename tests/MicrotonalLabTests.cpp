@@ -1,5 +1,6 @@
 #include "AllocationGuard.h"
 #include "MicrotonalChordPanel.h"
+#include "PitchTheory.h"
 #include "PluginEditor.h"
 #include <algorithm>
 #include <chrono>
@@ -964,13 +965,28 @@ void runSearchBudgetAudit() {
                   << std::setprecision(3) << milliseconds << ',' << stat.initialBest << ','
                   << stat.bestFitness << std::endl;
 
-        microtonal::Settings micro;
-        micro.population = budget.population;
-        micro.generations = budget.generations;
-        micro.bars = budget.bars;
-        micro.seed = 742;
-        micro.phraseType = 2;
+        // Every pitch rule in 19-EDO on the Major scale, so rule 3 (D13) is timed against rules 0-2.
+        struct Rule {
+            const char* name;
+            microtonal::PitchGrammar grammar;
+        };
+        for (const auto rule : {Rule{"ratio", microtonal::PitchGrammar::ratioAffinity},
+                                Rule{"steps", microtonal::PitchGrammar::scaleSteps},
+                                Rule{"harmonics", microtonal::PitchGrammar::harmonicSeries},
+                                Rule{"tonic", microtonal::PitchGrammar::scaleTonic}})
         for (bool chords : {false, true}) {
+            microtonal::Settings micro;
+            micro.population = budget.population;
+            micro.generations = budget.generations;
+            micro.bars = budget.bars;
+            micro.seed = 742;
+            micro.phraseType = 2;
+            micro.tuning = pitch::edo(19);
+            micro.grammar = rule.grammar;
+            if (const auto scale = pitch::findScale(micro.tuning, "western:0")) {
+                for (int degree : scale->degrees)
+                    micro.palette[size_t(micro.paletteCount++)] = degree;
+            }
             microtonal::Stats final;
             int pitchReports = 0, rhythmReports = 0;
             const auto begin = Clock::now();
@@ -995,7 +1011,8 @@ void runSearchBudgetAudit() {
                          : (final.rhythmEvaluations == expectedNormal &&
                             rhythmReports == budget.generations + 1),
                   "micro audit did not execute the full rhythm budget");
-            std::cout << (chords ? "micro-chords," : "micro-melody,") << budget.population << ','
+            std::cout << (chords ? "micro-chords-" : "micro-melody-") << rule.name << ','
+                      << budget.population << ','
                       << budget.generations << ',' << budget.bars << ',' << clip.count << ','
                       << final.evaluations << ',' << final.rhythmEvaluations << ',' << ms << ','
                       << final.initialBest << ',' << final.best.total << std::endl;
@@ -1079,9 +1096,19 @@ void testWesternToolsRefuseOtherTunings() {
               std::equal(before.notes.begin(), before.notes.begin() + before.count, after.notes.begin(),
                          [](const composer::Note& a, const composer::Note& b) { return a.pitch == b.pitch; }),
           "a refused tool changed the phrase");
-    const auto terms = p->fitnessBreakdown();
-    check(terms.size() == 5 && juce::String(terms[0].name) == "Harmonicity",
+    // A new session explains with "Scale and tonic" (D13); a session's own rule keeps its terms.
+    auto terms = p->fitnessBreakdown();
+    check(terms.size() == 7 && juce::String(terms[0].name) == "Consonance" &&
+              juce::String(terms[1].name) == "Hierarchy" && juce::String(terms[2].name) == "Scale motion" &&
+              juce::String(terms.back().name) == "Repetition and accents",
           "the score of a phrase in another tuning was not explained by its own module");
+    auto older = p->microtonalSettings();
+    older.tuning = pitch::edo(19);
+    older.grammar = microtonal::PitchGrammar::ratioAffinity;
+    check(p->setMicrotonalSettings(older).wasOk(), "older rule");
+    terms = p->fitnessBreakdown();
+    check(terms.size() == 5 && juce::String(terms[0].name) == "Harmonicity",
+          "an older rule lost its own score terms");
     // Degrees from one tuning are meaningless in another; rhythm and accents carry over.
     const auto mixed = p->previewCombination(1, 0, 1);
     check(mixed.failed() && !p->hasDraft(), "pitches were combined across tuning systems");
@@ -1106,9 +1133,12 @@ void testTunedPhraseInMainPlayer() {
         int key;
         double cents;
     };
-    const auto perform = [](const composer::Clip& phrase, int transposeKey, int notes) {
+    const auto perform = [](const composer::Clip& phrase, int transposeKey, int notes,
+                            const std::function<void(Processor&)>& setup = {}) {
         auto p = std::make_unique<Processor>();
         p->prepareToPlay(48000, 256);
+        if (setup)
+            setup(*p);
         p->setClip(2, phrase);
         p->selectClip(2);
         for (const char* id : {"swing", "humanize"})
@@ -1173,6 +1203,63 @@ void testTunedPhraseInMainPlayer() {
     const auto ratio = perform(just, 62, 2);
     check(sounds(ratio[0], 1200 * std::log2(5.0 / 4)) && sounds(ratio[1], 1200 * std::log2(45.0 / 32)),
           "a ratio tuning was transposed by index instead of by the step's ratio");
+
+    // Fit to scale pulls a phrase to the scale of its tuning, also after a key moved it (stage 1).
+    const auto fitTo = [](const pitch::Tuning& tuning, const char* degrees, int tonic) {
+        return [=](Processor& p) {
+            auto s = p.microtonalSettings();
+            s.tuning = tuning;
+            s.baseHz = 130.8127826503;
+            std::string message;
+            check(microtonal::setDegreePalette(s, degrees, message), "fit palette");
+            s.tonic = tonic;
+            check(p.setMicrotonalSettings(s).wasOk(), "fit settings");
+            p.parameters.getParameter("snap")->setValueNotifyingHost(1);
+        };
+    };
+    const char* major19 = "0 3 6 8 11 14 17";
+    const auto raised = perform(edo19, 61, 4, fitTo(pitch::edo(19), major19, 0));
+    for (int i = 0; i < 4; ++i)
+        check(sounds(raised[size_t(i)], step19(degrees[i])),
+              "Fit to scale did not pull a 19-EDO phrase moved by one step back to its scale");
+    const int onTonic[]{0, 2, 19, 10};
+    const auto shifted = perform(edo19, -1, 4, fitTo(pitch::edo(19), major19, 2));
+    for (int i = 0; i < 4; ++i)
+        check(sounds(shifted[size_t(i)], step19(onTonic[i])), "Fit to scale ignored the tonic of the scale");
+    const auto other = perform(edo19, 61, 4, fitTo(pitch::edo(31), "0 5 10 13 18 23 28", 0));
+    for (int i = 0; i < 4; ++i)
+        check(sounds(other[size_t(i)], step19(degrees[i] + 1)),
+              "Fit to scale moved a phrase to the scale of another tuning");
+    {
+        // Export shapes the melody as playback does.
+        auto p = std::make_unique<Processor>();
+        fitTo(pitch::edo(19), major19, 0)(*p);
+        auto off = edo19;
+        for (int i = 0; i < off.count; ++i)
+            ++off.notes[size_t(i)].pitch;
+        p->setClip(2, off);
+        p->selectClip(2);
+        const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                              .getNonexistentChildFile("fit-to-scale-test", ".mid", false);
+        check(p->exportMidi(file).wasOk(), "tuned export with Fit to scale failed");
+        juce::MidiFile exported;
+        juce::FileInputStream input(file);
+        check(exported.readFrom(input), "tuned export unreadable");
+        std::vector<Sounded> heard;
+        int bend = 8192;
+        for (int t = 0; t < exported.getNumTracks(); ++t)
+            for (int i = 0; i < exported.getTrack(t)->getNumEvents(); ++i) {
+                const auto& m = exported.getTrack(t)->getEventPointer(i)->message;
+                if (m.isPitchWheel())
+                    bend = m.getPitchWheelValue();
+                else if (m.isNoteOn())
+                    heard.push_back({m.getNoteNumber(), (bend - 8192) * 200.0 / 8192.0});
+            }
+        file.deleteFile();
+        check(heard.size() == 4, "tuned export lost notes");
+        for (int i = 0; i < 4 && i < int(heard.size()); ++i)
+            check(sounds(heard[size_t(i)], step19(degrees[i])), "Fit to scale did not shape the tuned export");
+    }
 
     auto p = std::make_unique<Processor>();
     p->prepareToPlay(48000, 32);
@@ -1273,6 +1360,69 @@ void testSystemSelectorAndArchive() {
     editor->refreshDisplay();
     check(p->hasArchivedBank() && notice->isVisible(), "Undo did not bring the archived bank back");
 }
+// Tonic and Scale on the Melody page of another tuning (stage 1, step 3).
+void testTonicAndScale(Processor& p, GeneticVSTComposerJUCEAudioProcessorEditor& editor, juce::ComboBox& scaleBox,
+                       juce::ComboBox& tonicBox, juce::ComboBox& systemSelector) {
+    const auto choose = [&](juce::ComboBox& box, const juce::String& text) {
+        for (int i = 0; i < box.getNumItems(); ++i)
+            if (box.getItemText(i) == text) {
+                box.setSelectedId(box.getItemId(i), juce::sendNotificationSync);
+                editor.refreshDisplay();
+                return true;
+            }
+        return false;
+    };
+    const auto palette = [&] { return microtonal::degreePaletteText(p.microtonalSnapshot().settings); };
+    check(choose(scaleBox, "Natural minor") && palette() == "0 3 5 8 11 13 16" &&
+              p.microtonalScale() == "western:1" && scaleBox.getText() == "Natural minor",
+          "choosing a scale did not set the palette of its tuning");
+    check(choose(tonicBox, "D") && p.microtonalSnapshot().settings.tonic == 3 && palette() == "0 3 5 8 11 13 16" &&
+              p.microtonalScale() == "western:1" && scaleBox.getText() == "Natural minor",
+          "choosing a tonic changed the scale");
+    // Saved and restored with the session.
+    juce::MemoryBlock state;
+    p.getStateInformation(state);
+    {
+        auto restored = std::make_unique<Processor>();
+        restored->setStateInformation(state.getData(), int(state.getSize()));
+        const auto s = restored->microtonalSnapshot().settings;
+        check(s.tonic == 3 && restored->microtonalScale() == "western:1" &&
+                  microtonal::degreePaletteText(s) == "0 3 5 8 11 13 16",
+              "tonic or scale lost in the saved session");
+    }
+    // Another EDO keeps the scale and the tonic's pitch: D natural minor in 31-EDO.
+    systemSelector.setSelectedId(131, juce::sendNotificationSync);
+    editor.refreshDisplay();
+    check(p.microtonalSnapshot().settings.tuning.divisions == 31 && p.microtonalSnapshot().settings.tonic == 5 &&
+              palette() == "0 5 8 13 18 21 26" && p.microtonalScale() == "western:1" &&
+              scaleBox.getText() == "Natural minor" && tonicBox.getText() == "D",
+          "a new EDO lost the scale or the tonic");
+    // A scale with two step sizes that 12-TET does not have.
+    bool mos = false;
+    for (int i = 0; i < scaleBox.getNumItems() && !mos; ++i)
+        if (scaleBox.getItemText(i).startsWith("Oneirotonic")) {
+            const auto text = scaleBox.getItemText(i);
+            scaleBox.setSelectedId(scaleBox.getItemId(i), juce::sendNotificationSync);
+            editor.refreshDisplay();
+            mos = p.microtonalScale().rfind("mos:", 0) == 0 && scaleBox.getText() == text &&
+                  p.microtonalSnapshot().settings.paletteCount == 8;
+        }
+    check(mos, "31-EDO did not offer an oneirotonic scale");
+    // Degrees typed on the Tuning / MIDI page are custom degrees on the same tonic.
+    auto* degrees = dynamic_cast<juce::TextEditor*>(find(editor, "degree-palette"));
+    degrees->setText("0 4 9 13", false);
+    dynamic_cast<juce::Button*>(find(editor, "apply-degree-palette"))->onClick();
+    editor.refreshDisplay();
+    check(p.microtonalScale().empty() && scaleBox.getText() == "Custom degrees" &&
+              p.microtonalSnapshot().settings.tonic == 5,
+          "typed degrees did not become custom degrees");
+    check(choose(scaleBox, "All degrees") && palette().empty() && p.microtonalScale() == "all",
+          "All degrees did not clear the palette");
+    systemSelector.setSelectedId(119, juce::sendNotificationSync);
+    editor.refreshDisplay();
+    check(choose(tonicBox, "C") && p.microtonalSnapshot().settings.tonic == 0, "tonic did not return to C");
+}
+
 void runMicrotonalLabTests(const juce::File& screenshots) {
     testCopyMelodyToUnequalTuning();
     testSystemSelectorAndArchive();
@@ -1626,16 +1776,22 @@ void runMicrotonalLabTests(const juce::File& screenshots) {
     dynamic_cast<juce::Button*>(find(*editor, "tuning-details"))->onClick();
     editor->refreshDisplay();
     auto* preset = dynamic_cast<juce::ComboBox*>(find(*editor, "tuning-preset"));
-    auto* palette = dynamic_cast<juce::ComboBox*>(find(*editor, "degree-palette-preset"));
+    auto* scaleBox = dynamic_cast<juce::ComboBox*>(find(*editor, "tuned-scale"));
+    auto* tonicBox = dynamic_cast<juce::ComboBox*>(find(*editor, "tuned-tonic"));
     auto* ratioEntry = dynamic_cast<juce::TextEditor*>(find(*editor, "tuning-ratios"));
-    check(preset && palette && ratioEntry && preset->isVisible() && palette->isVisible() && !ratioEntry->isVisible() &&
-              find(*editor, "tuning-divisions")->isVisible(),
+    check(preset && scaleBox && tonicBox && ratioEntry && preset->isVisible() && scaleBox->isVisible() &&
+              tonicBox->isVisible() && !ratioEntry->isVisible() && find(*editor, "tuning-divisions")->isVisible() &&
+              find(*editor, "degree-palette")->isVisible(),
           "the Tuning page did not show the controls of an EDO");
     preset->setSelectedId(201, juce::sendNotificationSync);
     editor->refreshDisplay();
-    check(rule->getSelectedId() == 2 && palette->getSelectedId() == 7 && systemSelector->getSelectedId() == 119 &&
+    check(rule->getSelectedId() == 2 && scaleBox->getText() == "Major" && tonicBox->getText() == "C" &&
+              systemSelector->getSelectedId() == 119 &&
               microtonal::degreePaletteText(p->microtonalSnapshot().settings) == "0 3 6 8 11 14 17",
-          "19-EDO starting point did not connect scale steps, the palette and the System selector");
+          "19-EDO starting point did not connect scale steps, the scale and the System selector");
+    testTonicAndScale(*p, *editor, *scaleBox, *tonicBox, *systemSelector);
+    preset->setSelectedId(201, juce::sendNotificationSync);
+    editor->refreshDisplay();
     preset->setSelectedId(204, juce::sendNotificationSync);
     editor->refreshDisplay();
     check(rule->getSelectedId() == 3 && ratioEntry->isVisible() && !find(*editor, "tuning-divisions")->isVisible() &&
@@ -1682,8 +1838,8 @@ void runMicrotonalLabTests(const juce::File& screenshots) {
         shoot(size.x == 1180 ? "microtonal-tuning.png" : "microtonal-tuning-compact.png");
         editor->showWorkflowPage(-1);
         editor->refreshDisplay();
-        for (const char* id : {"system-selector", "tuning-details", "pitch-rule", "character-consonance",
-                               "tuning-octaves", "tuning-base", "copy-melody", "main-play"})
+        for (const char* id : {"system-selector", "tuning-details", "tuned-tonic", "tuned-scale", "pitch-rule",
+                               "character-consonance", "tuning-octaves", "tuning-base", "copy-melody", "main-play"})
             check(inside(id), "Melody controls of another tuning clipped at a supported editor size");
         shoot(size.x == 1180 ? "microtonal-melody.png" : "microtonal-melody-compact.png");
     }
@@ -1761,6 +1917,26 @@ void runMicrotonalLabTests(const juce::File& screenshots) {
                                "playMicrotonal", "microtonalMidiPads", "system-selector"})
             check(inside(id), "chord controls clipped at a supported editor size");
         shoot(size.x == 1180 ? "microtonal-chords.png" : "microtonal-chords-compact.png");
+    }
+    {
+        // D14 reserve: rule 3 in 13-EDO oneirotonic has no template chords and says so.
+        const auto before = p->microtonalSnapshot().settings;
+        auto reserve = before;
+        reserve.tuning = pitch::edo(13);
+        reserve.tonic = 0;
+        reserve.grammar = microtonal::PitchGrammar::scaleTonic;
+        std::string error;
+        check(microtonal::setDegreePalette(reserve, "0 2 4 5 7 9 10 12", error) &&
+                  p->setMicrotonalSettings(reserve).wasOk(),
+              "reserve settings rejected");
+        editor->refreshDisplay();
+        const auto* hint = dynamic_cast<juce::Label*>(find(*editor, "microtonalPairHint"));
+        check(hint && hint->getText().contains("too few template chords"),
+              "the Chords page did not say that the chords stack every other degree");
+        shoot("microtonal-chords-reserve.png");
+        check(p->setMicrotonalSettings(before).wasOk(), "restoring settings after the reserve check");
+        editor->refreshDisplay();
+        check(!hint->getText().contains("template"), "the reserve note stayed for an older rule");
     }
     p->setInterfaceLanguage(1);
     testMicrotonalLiveView(*p, *editor, screenshots);

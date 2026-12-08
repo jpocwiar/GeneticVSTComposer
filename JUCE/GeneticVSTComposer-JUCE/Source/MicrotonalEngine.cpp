@@ -1,11 +1,13 @@
 #include "MicrotonalEngine.h"
 #include "ComposerEngine.h"
+#include "PitchTheory.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <numeric>
 #include <random>
 #include <sstream>
+#include <string_view>
 #include <vector>
 
 namespace microtonal {
@@ -93,7 +95,9 @@ bool setGrouping(Settings& s, const std::string& text, std::string& error) {
 }
 bool valid(const Settings& s) {
     auto unit = [](double v) { return std::isfinite(v) && v >= 0 && v <= 1; };
-    if (s.grammar < PitchGrammar::ratioAffinity || s.grammar > PitchGrammar::harmonicSeries)
+    if (s.grammar < PitchGrammar::ratioAffinity || s.grammar > PitchGrammar::scaleTonic)
+        return false;
+    if (s.tonic < 0 || s.tonic >= s.tuning.divisions)
         return false;
     if (s.paletteCount < 0 || s.paletteCount > s.tuning.divisions || s.paletteCount > maxDegrees)
         return false;
@@ -202,6 +206,17 @@ bool valid(const Clip& c) {
 }
 double frequency(const Clip& c, int degree) { return pitch::frequency(c.tuning, c.baseHz, degree); }
 namespace {
+// The engine works on absolute degrees: the tonic-relative palette moves up by the tonic.
+// With tonic 0 this is the settings unchanged, so results before stage 1 stay identical.
+Settings absolute(const Settings& s) {
+    if (s.tonic == 0 || s.paletteCount == 0)
+        return s;
+    Settings out = s;
+    for (int i = 0; i < s.paletteCount; ++i)
+        out.palette[size_t(i)] = (s.palette[size_t(i)] + s.tonic) % s.tuning.divisions;
+    std::sort(out.palette.begin(), out.palette.begin() + s.paletteCount);
+    return out;
+}
 int paletteDegree(const Settings& s, int degree) {
     if (s.paletteCount == 0)
         return degree;
@@ -279,7 +294,8 @@ struct PitchVocabulary {
         std::pair<int, double> best{0, -1.};
         for (int i = begin; i < end; ++i) {
             const int root = c.notes[size_t(i)].pitch % n;
-            if (s.grammar == PitchGrammar::scaleSteps && rank[size_t(root)] < 0)
+            if ((s.grammar == PitchGrammar::scaleSteps || s.grammar == PitchGrammar::scaleTonic) &&
+                rank[size_t(root)] < 0)
                 continue;
             double sum = 0;
             for (int slot = 0; slot < slots; ++slot) {
@@ -311,6 +327,14 @@ struct PitchVocabulary {
         return 1.0 / (1.0 + std::abs(distance - 1));
     }
 };
+// Rule 3 (D13): shares of harmonicity. Without chords the chord-tone share goes to the others.
+struct TonalWeights {
+    double consonance, hierarchy, scaleMotion, chordTones;
+};
+constexpr TonalWeights tonalWeights(bool withChords) {
+    return withChords ? TonalWeights{0.30, 0.25, 0.25, 0.20} : TonalWeights{0.35, 0.30, 0.35, 0.0};
+}
+constexpr double tonalClosureWeight = 15;
 struct Objective {
     const Settings& s;
     const Clip* harmony = nullptr;
@@ -320,6 +344,10 @@ struct Objective {
     std::array<double, maxDegrees * 3 + 1> heights{};
     std::array<double, maxDegrees * 3 + 1> affinity{};
     std::array<double, maxDegrees * maxDegrees> rationalIntervals{};
+    // Rule 3: harmonic-entropy consonance of an interval of d steps (EDOs), and the stability of
+    // each degree class as the consonance of its interval above the tonic.
+    std::array<double, maxDegrees * 3 + 1> entropyFit{};
+    std::array<double, maxDegrees> stability{};
     explicit Objective(const Settings& settings, const Clip* chords = nullptr)
         : s(settings), harmony(chords), rhythm(rhythmSettings(settings)), vocabulary(settings) {
         if (harmony && s.grammar == PitchGrammar::harmonicSeries)
@@ -341,6 +369,17 @@ struct Objective {
                     rationalIntervals[size_t(a * maxDegrees + b)] =
                         approximateRatio(std::fmod(heights[size_t(b)] - heights[size_t(a)] + 1200.0, 1200.0))
                             .affinity;
+        if (s.grammar == PitchGrammar::scaleTonic) {
+            for (int d = 0; d <= s.tuning.divisions * 3; ++d)
+                entropyFit[size_t(d)] = pitch::harmonicConsonance(heights[size_t(d)]);
+            for (int d = 0; d < s.tuning.divisions; ++d)
+                stability[size_t(d)] = pitch::harmonicConsonance(
+                    std::fmod(heights[size_t(d)] - heights[size_t(s.tonic)] + 1200.0, 1200.0));
+        }
+    }
+    double entropyAffinity(int a, int b) const {
+        return s.tuning.rational ? pitch::harmonicConsonance(std::abs(heights[size_t(b)] - heights[size_t(a)]))
+                                 : entropyFit[size_t(std::abs(b - a))];
     }
     double intervalAffinity(const Clip& c, int a, int b) const {
         return c.tuning.rational
@@ -376,6 +415,8 @@ struct Objective {
         Score out;
         if (c.count == 0)
             return out;
+        if (s.grammar == PitchGrammar::scaleTonic)
+            return tonalScore(c);
         std::array<bool, maxDegrees> used{};
         int unique = 0, repeats = 0;
         double motion = 0, harmony = 0;
@@ -415,7 +456,7 @@ struct Objective {
         out.movement = std::exp(-4.0 * std::abs(motion / c.count - (0.04 + 0.65 * s.motion)));
         const int first = c.notes[0].pitch, last = c.notes[size_t(c.count - 1)].pitch;
         out.closure =
-            0.5 * intervalAffinity(c, first, last) + 0.5 * (last % c.tuning.divisions == 0 ? 1.0 : 0.0);
+            0.5 * intervalAffinity(c, first, last) + 0.5 * (last % c.tuning.divisions == s.tonic ? 1.0 : 0.0);
         out.total = 60 * s.consonance * out.harmonicity + 30 * out.variety + 25 * out.movement +
                     10 * out.closure - 22.0 * repeats / c.count;
         double accents = 0;
@@ -426,15 +467,109 @@ struct Objective {
         out.total += 8.0 * accents / c.count;
         return out;
     }
+    // Rule 3 "Scale and tonic" (D13). Variety, movement, repeats and accents as in the older rules.
+    Score tonalScore(const Clip& c) const {
+        Score out;
+        const int n = c.tuning.divisions;
+        const bool withChords = harmony && harmony->count > 0;
+        std::array<bool, maxDegrees> used{};
+        int unique = 0, repeats = 0, strongOverChords = 0;
+        double motion = 0, consonance = 0, steps = 0, stable = 0, stableWeight = 0, chordTones = 0;
+        for (int i = 0; i < c.count; ++i) {
+            const auto& note = c.notes[size_t(i)];
+            const int d = note.pitch;
+            const int next = c.notes[size_t((i + 1) % c.count)].pitch;
+            const auto chord = chordAt(note.start);
+            double sounding = 0;
+            int voices = 0;
+            bool chordTone = false;
+            for (int j = chord.end; j > chord.begin;) {
+                const auto& tone = harmony->notes[size_t(--j)];
+                if (chord.time < tone.start + tone.duration) {
+                    sounding += entropyAffinity(d, tone.pitch);
+                    chordTone |= tone.pitch % n == d % n;
+                    ++voices;
+                }
+            }
+            const double melodic = entropyAffinity(d, next);
+            consonance += voices > 0 ? 0.5 * melodic + 0.5 * sounding / voices : melodic;
+            steps += vocabulary.melodyFit(d, next, chord.root);
+            // Strong beats prefer stable degrees; weak beats count a quarter as much.
+            const bool strong = composer::metricWeight(note.start, rhythm) > 0;
+            const double weight = strong ? 1.0 : 0.25;
+            stable += weight * stability[size_t(d % n)];
+            stableWeight += weight;
+            if (strong && voices > 0) {
+                chordTones += chordTone ? 1.0 : 0.0;
+                ++strongOverChords;
+            }
+            motion += std::min(2.0, std::abs(heights[size_t(next)] - heights[size_t(d)]) / 1200.0);
+            repeats += d == next;
+            if (!used[size_t(d % n)]) {
+                used[size_t(d % n)] = true;
+                ++unique;
+            }
+        }
+        out.consonance = consonance / c.count;
+        out.hierarchy = stable / stableWeight;
+        out.scaleMotion = steps / c.count;
+        out.chordTones = strongOverChords > 0 ? chordTones / strongOverChords : 0.0;
+        const auto w = tonalWeights(withChords);
+        out.harmonicity = w.consonance * out.consonance + w.hierarchy * out.hierarchy +
+                          w.scaleMotion * out.scaleMotion + w.chordTones * out.chordTones;
+        const int available = s.paletteCount > 0 ? s.paletteCount : n;
+        const double targetVariety = std::min(2, available) +
+                                    s.diversity * (std::min(available, c.count) - std::min(2, available));
+        out.variety = std::exp(-std::abs(unique - targetVariety) / std::max(1.0, targetVariety));
+        out.movement = std::exp(-4.0 * std::abs(motion / c.count - (0.04 + 0.65 * s.motion)));
+        // Closure: the last note on the tonic, or partly on a stable degree.
+        const int last = c.notes[size_t(c.count - 1)].pitch % n;
+        out.closure = last == s.tonic ? 1.0 : 0.5 * stability[size_t(last)];
+        out.total = 60 * s.consonance * out.harmonicity + 30 * out.variety + 25 * out.movement +
+                    tonalClosureWeight * out.closure - 22.0 * repeats / c.count;
+        double accents = 0;
+        for (int i = 0; i < c.count; ++i) {
+            const int weight = composer::metricWeight(c.notes[size_t(i)].start, rhythm);
+            accents += weight > 0 ? 1.0 - s.syncopation * 0.7 : s.syncopation;
+        }
+        out.total += 8.0 * accents / c.count;
+        return out;
+    }
 };
 } // namespace
+std::vector<ScoreTerm> scoreTerms(const Score& score, const Settings& s, bool withChords) {
+    const double variety = 30 * score.variety, movement = 25 * score.movement;
+    if (s.grammar != PitchGrammar::scaleTonic) {
+        const double harmonicity = 60 * s.consonance * score.harmonicity, closure = 10 * score.closure;
+        return {{"Harmonicity", harmonicity},
+                {"Variety", variety},
+                {"Movement", movement},
+                {"Closure", closure},
+                {"Repetition and accents", score.total - harmonicity - variety - movement - closure}};
+    }
+    const auto w = tonalWeights(withChords);
+    const double k = 60 * s.consonance;
+    std::vector<ScoreTerm> terms{{"Consonance", k * w.consonance * score.consonance},
+                                 {"Hierarchy", k * w.hierarchy * score.hierarchy},
+                                 {"Scale motion", k * w.scaleMotion * score.scaleMotion}};
+    if (withChords)
+        terms.push_back({"Chord tones", k * w.chordTones * score.chordTones});
+    terms.push_back({"Closure", tonalClosureWeight * score.closure});
+    terms.push_back({"Variety", variety});
+    terms.push_back({"Movement", movement});
+    double rest = score.total;
+    for (const auto& term : terms)
+        rest -= term.points;
+    terms.push_back({"Repetition and accents", rest});
+    return terms;
+}
 Score evaluate(const Clip& c, const Settings& s, const Clip* harmony) {
     if (c.count == 0 || !valid(c) || !valid(s) || !sameTuning(c.tuning, s.tuning))
         return {};
     if (harmony &&
         (!valid(*harmony) || !sameTuning(c.tuning, harmony->tuning) || c.baseHz != harmony->baseHz))
         return {};
-    auto effective = s;
+    auto effective = absolute(s);
     effective.numerator = c.numerator;
     effective.denominator = c.denominator;
     effective.groups = c.groups;
@@ -442,11 +577,12 @@ Score evaluate(const Clip& c, const Settings& s, const Clip* harmony) {
     effective.groupUnit = c.groupUnit;
     return Objective(effective, harmony).score(c);
 }
-Clip generate(const Settings& s, const Clip* parent, const std::atomic<bool>& cancelled,
+Clip generate(const Settings& input, const Clip* parent, const std::atomic<bool>& cancelled,
               const std::function<void(const Stats&)>& progress, std::vector<Clip>* alternatives,
               const Clip* harmony) {
-    if (!valid(s) || cancelled.load())
+    if (!valid(input) || cancelled.load())
         return {};
+    const Settings s = absolute(input);
     if (alternatives)
         alternatives->clear();
     if (harmony && (!valid(*harmony) || !harmony->polyphonic || !sameTuning(s.tuning, harmony->tuning) ||
@@ -540,6 +676,49 @@ Clip generate(const Settings& s, const Clip* parent, const std::atomic<bool>& ca
         if (s.mode == 1)
             return 0;
         const auto& vocabulary = objective.vocabulary;
+        if (s.grammar == PitchGrammar::scaleTonic) {
+            // The first note and some strong beats start on stable degrees; the line then moves
+            // by scale steps.
+            const bool strong = composer::metricWeight(beat, objective.rhythm) > 0;
+            if (index == 0 || (strong && unit() < 0.3)) {
+                // Over chords most of these notes are chord tones.
+                if (objective.harmony && objective.harmony->count > 0 && unit() < 0.6) {
+                    const auto chord = objective.chordAt(beat);
+                    std::array<int, 16> tones{};
+                    int count = 0;
+                    for (int j = chord.begin; j < chord.end && count < 16; ++j) {
+                        const auto& tone = objective.harmony->notes[size_t(j)];
+                        if (chord.time < tone.start + tone.duration)
+                            tones[size_t(count++)] = tone.pitch % vocabulary.n;
+                    }
+                    if (count > 0)
+                        return std::min(top, integer(s.octaves) * vocabulary.n + tones[size_t(integer(count))]);
+                }
+                double total = 0;
+                for (int i = 0; i < vocabulary.size; ++i)
+                    total += std::pow(objective.stability[size_t(vocabulary.steps[size_t(i)])], 2.0) + 1e-3;
+                double pick = unit() * total;
+                int step = vocabulary.steps[size_t(vocabulary.size - 1)];
+                for (int i = 0; i < vocabulary.size; ++i) {
+                    pick -= std::pow(objective.stability[size_t(vocabulary.steps[size_t(i)])], 2.0) + 1e-3;
+                    if (pick <= 0) {
+                        step = vocabulary.steps[size_t(i)];
+                        break;
+                    }
+                }
+                return std::min(top, integer(s.octaves) * vocabulary.n + step);
+            }
+            if (unit() < 0.8) {
+                const int previous = paletteDegree(s, c.notes[size_t(index - 1)].pitch);
+                const int rank = previous / vocabulary.n * vocabulary.size +
+                                 vocabulary.rank[size_t(previous % vocabulary.n)];
+                const int stride = unit() < s.motion * 0.5 ? 2 : 1;
+                const int delta = integer(2) ? stride : -stride;
+                const int next = std::clamp(rank + delta, 0, vocabulary.size * s.octaves);
+                return (next / vocabulary.size) * vocabulary.n + vocabulary.steps[size_t(next % vocabulary.size)];
+            }
+            return paletteDegree(s, integer(top + 1));
+        }
         if (s.grammar == PitchGrammar::scaleSteps && index > 0 && unit() < 0.8) {
             const int previous = paletteDegree(s, c.notes[size_t(index - 1)].pitch);
             const int rank = previous / vocabulary.n * vocabulary.size +
@@ -723,12 +902,122 @@ double musicalSimilarity(const Clip& a, const Clip& b) {
 }
 
 namespace {
+// Rule 3 chords (D14). The Colour slider moves the preference from triads to sevenths and the
+// neutral triad, and admits a template with one tone outside the scale (fully at 100 %).
+double templatePreference(const char* id, double colour) {
+    struct Preference {
+        const char* id;
+        double plain, colourful;
+    };
+    static constexpr Preference table[]{{"maj", 1, 0.7},   {"min", 1, 0.7},   {"sub", 0.8, 0.8},
+                                        {"sup", 0.8, 0.8}, {"sus4", 0.5, 0.6}, {"sus2", 0.4, 0.6},
+                                        {"h7", 0.3, 1},    {"maj7", 0.2, 0.9}, {"m7", 0.3, 0.9},
+                                        {"neu", 0.2, 0.8}};
+    for (const auto& p : table)
+        if (std::string_view(p.id) == id)
+            return p.plain + colour * (p.colourful - p.plain);
+    return 0; // the bare fifth is not a chord of rule 3
+}
+struct TemplateChords {
+    struct Shape {
+        int root = 0, type = 0, count = 0;
+        std::array<int, 5> steps{};
+        double quality = 0;
+        bool suspended = false; // sus2 and sus4: the same tones on roots a fifth apart
+        bool outside = false;   // one tone outside the scale (Colour)
+    };
+    int n = 0;
+    bool active = false;
+    std::vector<std::vector<Shape>> byRoot; // octave-relative root degree -> its templates
+    std::vector<int> roots;                 // scale degrees with at least one template, ascending
+    TemplateChords(const Settings& s, const ChordSettings& cs) : n(s.tuning.divisions), byRoot(size_t(n)) {
+        if (s.grammar != PitchGrammar::scaleTonic || cs.voices < 3)
+            return;
+        std::array<bool, maxDegrees> inScale{};
+        for (int d = 0; d < n; ++d)
+            inScale[size_t(d)] = s.paletteCount == 0;
+        for (int i = 0; i < s.paletteCount; ++i)
+            inScale[size_t(s.palette[size_t(i)])] = true;
+        // sus2 and sus4 count as one type: C sus2 has the tones of G sus4.
+        std::vector<bool> typesInScale(pitch::chordTemplates().size() + 1);
+        const auto isSus = [](int type) {
+            const std::string_view id = pitch::chordTemplates()[size_t(type)].id;
+            return id == "sus2" || id == "sus4";
+        };
+        int rootsInScale = 0;
+        for (int root = 0; root < n; ++root) {
+            if (!inScale[size_t(root)])
+                continue;
+            bool complete = false;
+            for (const auto& shape : pitch::chordShapes(s.tuning, root)) {
+                const double preference =
+                    templatePreference(pitch::chordTemplates()[size_t(shape.type)].id, cs.colour);
+                if (shape.count < 3 || shape.count > cs.voices || preference <= 0)
+                    continue;
+                int outside = 0, pairs = 0;
+                double consonance = 0;
+                for (int i = 0; i < shape.count; ++i) {
+                    outside += !inScale[size_t((root + shape.steps[size_t(i)]) % n)];
+                    for (int j = i + 1; j < shape.count; ++j, ++pairs)
+                        consonance += pitch::harmonicConsonance(cents(s.tuning, root + shape.steps[size_t(j)]) -
+                                                                cents(s.tuning, root + shape.steps[size_t(i)]));
+                }
+                const double scaleFit = outside == 0 ? 1.0 : outside == 1 ? cs.colour : 0.0;
+                if (scaleFit <= 0)
+                    continue;
+                Shape out;
+                out.root = root;
+                out.type = shape.type;
+                out.count = shape.count;
+                out.steps = shape.steps;
+                out.quality = preference * scaleFit * (0.7 + 0.3 * consonance / pairs) *
+                              (1 - 0.3 * shape.errorCents / pitch::chordToleranceCents);
+                out.suspended = isSus(shape.type);
+                out.outside = outside > 0;
+                byRoot[size_t(root)].push_back(out);
+                if (outside == 0) {
+                    complete = true;
+                    typesInScale[out.suspended ? pitch::chordTemplates().size() : size_t(shape.type)] = true;
+                }
+            }
+            if (!byRoot[size_t(root)].empty())
+                roots.push_back(root);
+            rootsInScale += complete;
+        }
+        active = rootsInScale >= 3 && std::count(typesInScale.begin(), typesInScale.end(), true) >= 2;
+    }
+    // The best template whose tones are exactly the degree classes of notes [begin, end), rooted on
+    // one of them (or on `root` only); nullptr if none.
+    const Shape* match(const Clip& c, int begin, int end, int root = -1) const {
+        std::array<bool, maxDegrees> classes{};
+        int distinct = 0;
+        for (int i = begin; i < end; ++i) {
+            auto& seen = classes[size_t(c.notes[size_t(i)].pitch % n)];
+            distinct += !seen;
+            seen = true;
+        }
+        const Shape* best = nullptr;
+        for (int candidate = 0; candidate < n; ++candidate) {
+            if (!classes[size_t(candidate)] || (root >= 0 && candidate != root))
+                continue;
+            for (const auto& shape : byRoot[size_t(candidate)]) {
+                bool all = shape.count == distinct;
+                for (int i = 0; all && i < shape.count; ++i)
+                    all = classes[size_t((candidate + shape.steps[size_t(i)]) % n)];
+                if (all && (!best || shape.quality > best->quality))
+                    best = &shape;
+            }
+        }
+        return best;
+    }
+};
 struct ChordObjective {
     const Settings& s;
     const ChordSettings& cs;
     Objective intervals;
+    TemplateChords templates;
     ChordObjective(const Settings& settings, const ChordSettings& chords)
-        : s(settings), cs(chords), intervals(settings) {}
+        : s(settings), cs(chords), intervals(settings), templates(settings, chords) {}
     Score score(const Clip& c) const {
         Score result;
         if (c.count == 0)
@@ -740,7 +1029,10 @@ struct ChordObjective {
             int end = begin + 1;
             while (end < c.count && c.notes[size_t(end)].start == c.notes[size_t(begin)].start)
                 ++end;
-            if (s.grammar != PitchGrammar::ratioAffinity)
+            if (templates.active) {
+                const auto* shape = templates.match(c, begin, end);
+                grammarFit += shape ? shape->quality : 0.0;
+            } else if (s.grammar != PitchGrammar::ratioAffinity)
                 grammarFit += intervals.vocabulary.chordFit(c, begin, end).second;
             const int tones = end - begin;
             double mean = 0;
@@ -749,7 +1041,9 @@ struct ChordObjective {
                 classes[size_t(d % c.tuning.divisions)] = true;
                 mean += intervals.heights[size_t(d)];
                 for (int j = i + 1; j < end; ++j) {
-                    affinity += intervals.intervalAffinity(c, d, c.notes[size_t(j)].pitch);
+                    affinity += s.grammar == PitchGrammar::scaleTonic
+                                    ? intervals.entropyAffinity(d, c.notes[size_t(j)].pitch)
+                                    : intervals.intervalAffinity(c, d, c.notes[size_t(j)].pitch);
                     const double distance =
                         intervals.heights[size_t(c.notes[size_t(j)].pitch)] - intervals.heights[size_t(d)];
                     closePairs += std::max(0.0, (90.0 - distance) / 90.0);
@@ -791,8 +1085,15 @@ struct ChordObjective {
         result.movement =
             std::exp(-3 * std::abs(movement / std::max(1, c.count - previousCount) - movementTarget));
         const int last = c.notes[size_t(previous)].pitch;
-        result.closure = cs.resolve ? (last % c.tuning.divisions == 0 ? 1.0 : 0.0)
-                                    : intervals.intervalAffinity(c, c.notes[0].pitch, last);
+        bool tonicInLast = false;
+        for (int i = previous; i < c.count; ++i)
+            tonicInLast |= c.notes[size_t(i)].pitch % c.tuning.divisions == s.tonic;
+        // Rule 3 with templates resolves to a chord on the tonic; the tonic as a chord tone counts half.
+        result.closure = templates.active && cs.resolve
+                             ? (templates.match(c, previous, c.count, s.tonic) ? 1.0 : tonicInLast ? 0.5 : 0.0)
+                         : cs.resolve ? (last % c.tuning.divisions == s.tonic ? 1.0 : 0.0)
+                         : s.grammar == PitchGrammar::scaleTonic ? intervals.entropyAffinity(c.notes[0].pitch, last)
+                                                                 : intervals.intervalAffinity(c, c.notes[0].pitch, last);
         result.total = (50 + 50 * s.consonance) * result.harmonicity + 30 * result.variety +
                        24 * result.movement + 15 * result.closure - 15 * registerCost / groups -
                        (20 - 12 * cs.colour) * closePairs / std::max(1, pairs) - 12 * spanCost / groups;
@@ -803,12 +1104,14 @@ struct ChordObjective {
 Score evaluateChords(const Clip& c, const Settings& s, const ChordSettings& cs) {
     if (c.count == 0 || !valid(c) || !c.polyphonic || !valid(s) || !valid(cs) || !sameTuning(c.tuning, s.tuning))
         return {};
-    return ChordObjective(s, cs).score(c);
+    const Settings effective = absolute(s);
+    return ChordObjective(effective, cs).score(c);
 }
-Clip generateChords(const Settings& s, const ChordSettings& cs, const std::atomic<bool>& cancelled,
+Clip generateChords(const Settings& input, const ChordSettings& cs, const std::atomic<bool>& cancelled,
                     const std::function<void(const Stats&)>& progress) {
-    if (!valid(s) || !valid(cs) || cancelled.load())
+    if (!valid(input) || !valid(cs) || cancelled.load())
         return {};
+    const Settings s = absolute(input);
     Clip base;
     base.tuning = s.tuning;
     base.baseHz = s.baseHz;
@@ -880,15 +1183,170 @@ Clip generateChords(const Settings& s, const ChordSettings& cs, const std::atomi
             used[size_t(n.pitch)] = true;
             classes[size_t(n.pitch % s.tuning.divisions)] = true;
         }
-        if (cs.resolve && begin + voices == c.count && !used[0]) {
+        if (cs.resolve && begin + voices == c.count && !used[size_t(s.tonic)]) {
             int target = begin;
             for (int v = 0; v < voices; ++v)
-                if (c.notes[size_t(begin + v)].pitch % s.tuning.divisions == 0)
+                if (c.notes[size_t(begin + v)].pitch % s.tuning.divisions == s.tonic)
                     target = begin + v;
-            c.notes[size_t(target)].pitch = 0;
+            c.notes[size_t(target)].pitch = s.tonic;
         }
         std::sort(c.notes.begin() + begin, c.notes.begin() + begin + voices,
                   [](const Event& a, const Event& b) { return a.pitch < b.pitch; });
+    };
+    // Rule 3 with templates (D14). Chords are always templates: a search step changes a root, a
+    // type or one voice, and the voices then move onto the template.
+    const auto& templates = objective.templates;
+    const auto& heights = objective.intervals.heights;
+    const int n = s.tuning.divisions;
+    using Shape = TemplateChords::Shape;
+    // Common tones stay; each missing tone takes the voice that reaches it most closely; the
+    // other voices double the nearest template tone.
+    auto realize = [&](Clip& c, int begin, const Shape& shape) {
+        std::array<int, 6> pitch{}, order{};
+        std::array<bool, 6> placed{};
+        std::array<bool, 5> covered{};
+        std::array<int, 5> tones{};
+        std::array<bool, maxDegrees * 3 + 1> used{};
+        for (int i = 0; i < shape.count; ++i)
+            tones[size_t(i)] = (shape.root + shape.steps[size_t(i)]) % n;
+        for (int v = 0; v < voices; ++v) {
+            pitch[size_t(v)] = std::clamp(c.notes[size_t(begin + v)].pitch, 0, top);
+            order[size_t(v)] = v;
+        }
+        std::sort(order.begin(), order.begin() + voices,
+                  [&](int a, int b) { return pitch[size_t(a)] < pitch[size_t(b)]; });
+        for (int k = 0; k < voices; ++k) {
+            const int v = order[size_t(k)], p = pitch[size_t(v)];
+            for (int i = 0; i < shape.count; ++i)
+                if (!covered[size_t(i)] && !used[size_t(p)] && p % n == tones[size_t(i)]) {
+                    covered[size_t(i)] = placed[size_t(v)] = used[size_t(p)] = true;
+                    break;
+                }
+        }
+        auto distance = [&](int a, int b) {
+            return b < 0 ? 1e9 : std::abs(heights[size_t(a)] - heights[size_t(b)]);
+        };
+        // The free pitch of a degree class nearest to `from`; -1 if every one is taken.
+        auto nearest = [&](int from, int degreeClass) {
+            int best = -1;
+            for (int d = degreeClass; d <= top; d += n)
+                if (!used[size_t(d)] && distance(from, d) < distance(from, best))
+                    best = d;
+            return best;
+        };
+        for (int i = 0; i < shape.count; ++i) {
+            if (covered[size_t(i)])
+                continue;
+            int voice = -1, target = -1;
+            for (int v = 0; v < voices; ++v) {
+                if (placed[size_t(v)])
+                    continue;
+                const int candidate = nearest(pitch[size_t(v)], tones[size_t(i)]);
+                if (candidate >= 0 &&
+                    (voice < 0 || distance(pitch[size_t(v)], candidate) < distance(pitch[size_t(voice)], target))) {
+                    voice = v;
+                    target = candidate;
+                }
+            }
+            if (voice < 0)
+                break;
+            pitch[size_t(voice)] = target;
+            placed[size_t(voice)] = used[size_t(target)] = covered[size_t(i)] = true;
+        }
+        for (int v = 0; v < voices; ++v) {
+            if (placed[size_t(v)])
+                continue;
+            int target = -1;
+            for (int i = 0; i < shape.count; ++i) {
+                const int candidate = nearest(pitch[size_t(v)], tones[size_t(i)]);
+                if (candidate >= 0 && distance(pitch[size_t(v)], candidate) < distance(pitch[size_t(v)], target))
+                    target = candidate;
+            }
+            // Every pitch of the template in range is taken (one octave, many voices).
+            for (int d = 0; target < 0 && d <= top; ++d)
+                if (!used[size_t(d)])
+                    target = nearest(pitch[size_t(v)], d % n);
+            pitch[size_t(v)] = target;
+            placed[size_t(v)] = used[size_t(target)] = true;
+        }
+        for (int v = 0; v < voices; ++v)
+            c.notes[size_t(begin + v)].pitch = pitch[size_t(v)];
+        std::sort(c.notes.begin() + begin, c.notes.begin() + begin + voices,
+                  [](const Event& a, const Event& b) { return a.pitch < b.pitch; });
+    };
+    // The template nearest to the current voices: fewest voices to move, then the best quality.
+    auto nearestShape = [&](const Clip& c, int begin, int onlyRoot) -> const Shape& {
+        std::array<bool, maxDegrees> classes{};
+        int bass = c.notes[size_t(begin)].pitch;
+        for (int v = 0; v < voices; ++v) {
+            classes[size_t(c.notes[size_t(begin + v)].pitch % n)] = true;
+            bass = std::min(bass, c.notes[size_t(begin + v)].pitch);
+        }
+        const Shape* best = nullptr;
+        int bestCost = 0;
+        // A resolution keeps to the scale and is not suspended, when the tonic has such a template.
+        bool stableOnly = false;
+        if (onlyRoot >= 0)
+            for (const auto& shape : templates.byRoot[size_t(onlyRoot)])
+                stableOnly |= !shape.suspended && !shape.outside;
+        auto consider = [&](int root) {
+            for (const auto& shape : templates.byRoot[size_t(root)]) {
+                if (stableOnly && (shape.suspended || shape.outside))
+                    continue;
+                std::array<bool, maxDegrees> tone{};
+                int cost = 0;
+                for (int i = 0; i < shape.count; ++i) {
+                    const int d = (root + shape.steps[size_t(i)]) % n;
+                    tone[size_t(d)] = true;
+                    cost += !classes[size_t(d)];
+                }
+                for (int v = 0; v < voices; ++v)
+                    cost += !tone[size_t(c.notes[size_t(begin + v)].pitch % n)];
+                if (!best || cost < bestCost || (cost == bestCost && shape.quality > best->quality)) {
+                    best = &shape;
+                    bestCost = cost;
+                }
+            }
+        };
+        if (onlyRoot >= 0)
+            consider(onlyRoot);
+        else
+            for (int root : templates.roots)
+                if (classes[size_t(root)])
+                    consider(root);
+        if (!best) {
+            // No voice is on a chord root: the root nearest the bass.
+            auto gap = [&](int root) {
+                const int d = std::abs(root - bass % n);
+                return std::min(d, n - d);
+            };
+            int root = templates.roots.front();
+            for (int candidate : templates.roots)
+                if (gap(candidate) < gap(root))
+                    root = candidate;
+            consider(root);
+        }
+        return *best;
+    };
+    auto randomShape = [&](int root) -> const Shape& {
+        const auto& shapes = templates.byRoot[size_t(root)];
+        double total = 0;
+        for (const auto& shape : shapes)
+            total += shape.quality;
+        double pick = unitRandom() * total;
+        for (const auto& shape : shapes)
+            if ((pick -= shape.quality) <= 0)
+                return shape;
+        return shapes.back();
+    };
+    // With Resolve the last chord stands on the tonic; without a template there, the tonic joins
+    // the chord as in the older rules.
+    auto templateRepair = [&](Clip& c, int begin) {
+        const bool last = cs.resolve && begin + voices == c.count;
+        const bool onTonic = last && !templates.byRoot[size_t(s.tonic)].empty();
+        realize(c, begin, nearestShape(c, begin, onTonic ? s.tonic : -1));
+        if (last && !onTonic)
+            repairChord(c, begin);
     };
     struct Individual {
         Clip clip;
@@ -904,7 +1362,18 @@ Clip generateChords(const Settings& s, const ChordSettings& cs, const std::atomi
         if (cancelled.load())
             return {};
         individual.clip = base;
-        for (int begin = 0; begin < base.count; begin += voices) {
+        for (int begin = 0; begin < base.count && templates.active; begin += voices) {
+            const int root = templates.roots[size_t(integer(int(templates.roots.size())))];
+            const auto& shape = randomShape(root);
+            const int bass = root + n * integer(std::max(1, s.octaves));
+            for (int v = 0; v < voices; ++v)
+                individual.clip.notes[size_t(begin + v)].pitch =
+                    std::min(top, bass + shape.steps[size_t(v % shape.count)] + n * (v / shape.count));
+            realize(individual.clip, begin, shape);
+            if (cs.resolve && begin + voices == base.count)
+                templateRepair(individual.clip, begin);
+        }
+        for (int begin = 0; begin < base.count && !templates.active; begin += voices) {
             const int root = integer(std::max(1, top - voices + 2));
             const bool useGrammar = s.grammar != PitchGrammar::ratioAffinity && unitRandom() < 0.8;
             const int placedRoot = paletteDegree(s, root);
@@ -953,6 +1422,46 @@ Clip generateChords(const Settings& s, const ChordSettings& cs, const std::atomi
             auto& child = next[size_t(i)];
             child.clip = parent();
             const auto& mate = parent();
+            if (templates.active) {
+                // Whole chords cross over; a mutation moves the root a scale step or two, picks
+                // another type on the same root or moves one voice by an octave. Parents hold
+                // repaired chords only, so only a mutated chord needs a repair.
+                const int cellCount = int(cells.size());
+                for (int cell = integer(cellCount); cell < cellCount; ++cell)
+                    if (unitRandom() < s.crossover)
+                        for (int v = 0; v < voices; ++v)
+                            child.clip.notes[size_t(cell * voices + v)].pitch =
+                                mate.notes[size_t(cell * voices + v)].pitch;
+                for (int begin = 0; begin < child.clip.count; begin += voices) {
+                    if (unitRandom() < s.mutation) {
+                        const auto& current = nearestShape(child.clip, begin, -1);
+                        const double kind = unitRandom();
+                        if (kind < 0.45) {
+                            const auto& roots = templates.roots;
+                            const int size = int(roots.size());
+                            const int index =
+                                int(std::find(roots.begin(), roots.end(), current.root) - roots.begin());
+                            const int step = 1 + integer(2);
+                            const int root = roots[size_t((index + (integer(2) ? step : size - step % size)) % size)];
+                            const Shape* same = nullptr;
+                            for (const auto& shape : templates.byRoot[size_t(root)])
+                                if (shape.type == current.type)
+                                    same = &shape;
+                            realize(child.clip, begin, same ? *same : randomShape(root));
+                        } else if (kind < 0.8) {
+                            realize(child.clip, begin, randomShape(current.root));
+                        } else {
+                            auto& note = child.clip.notes[size_t(begin + integer(voices))];
+                            const int moved = note.pitch + (integer(2) ? n : -n);
+                            if (moved >= 0 && moved <= top)
+                                note.pitch = moved;
+                        }
+                        templateRepair(child.clip, begin);
+                    }
+                }
+                assess(child);
+                continue;
+            }
             const int split = integer(int(cells.size())) * voices;
             for (int n = 0; n < child.clip.count; ++n) {
                 if (n >= split && unitRandom() < s.crossover)
@@ -1016,6 +1525,26 @@ Clip revoiceChords(const Clip& original, const Settings& s, const ChordSettings&
         begin = end;
     }
     return valid(result) ? result : Clip{};
+}
+bool usesChordTemplates(const Settings& s, const ChordSettings& cs) {
+    return valid(s) && valid(cs) && TemplateChords(absolute(s), cs).active;
+}
+std::vector<pitch::ChordLabel> chordLabels(const Clip& c) {
+    std::vector<pitch::ChordLabel> labels;
+    if (!valid(c))
+        return labels;
+    std::vector<int> degrees;
+    for (int begin = 0; begin < c.count;) {
+        int end = begin + 1;
+        while (end < c.count && c.notes[size_t(end)].start == c.notes[size_t(begin)].start)
+            ++end;
+        degrees.clear();
+        for (int i = begin; i < end; ++i)
+            degrees.push_back(c.notes[size_t(i)].pitch);
+        labels.push_back(pitch::identifyChord(c.tuning, degrees));
+        begin = end;
+    }
+    return labels;
 }
 Clip combine(const Clip& melody, const Clip& chords, std::string* error) {
     if (error)

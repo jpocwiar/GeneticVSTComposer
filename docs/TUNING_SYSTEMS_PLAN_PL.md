@@ -11,7 +11,7 @@ Kolejność całego projektu:
 | Etap | Zakres |
 | --- | --- |
 | **0** | Architektura. Obecne dwa silniki stają się dwoma modułami we wspólnej powłoce. Bez nowej muzyki. |
-| 1 | Moduł ogólny: temperacje regularne, skale MOS, akordy przybliżane przez strój, entropia harmoniczna. Zastępuje tymczasowy moduł mikrotonowy. |
+| 1 | Moduł ogólny: temperacje regularne, skale MOS, akordy przybliżane przez strój, entropia harmoniczna. Zastępuje tymczasowy moduł mikrotonowy. Plan: [TUNING_SYSTEMS_STAGE1_PL.md](TUNING_SYSTEMS_STAGE1_PL.md). |
 | 2+ | Moduły tradycji, każdy zakończony odsłuchem: maqam/makam (24/53-EDO), 31-EDO Fokkera, 22-EDO Erlicha, 19-EDO, strój naturalny Partcha, raga, gamelan. |
 
 Ten dokument opisuje wyłącznie **etap 0**.

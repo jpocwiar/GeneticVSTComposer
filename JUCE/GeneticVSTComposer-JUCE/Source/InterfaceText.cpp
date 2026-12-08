@@ -106,9 +106,23 @@ const Entry exact[]{
      "this tuning. Timing, accents and locks carry over.",
      "Kopiuje wybraną frazę do następnego wolnego wariantu. Każda wysokość przechodzi na najbliższy dozwolony "
      "stopień tego stroju. Rytm, akcenty i blokady zostają."},
-    {"Tuning of the next generation. Open the starting points, a custom EDO, exact ratios and the degree palette.",
-     "Strój następnego generowania. Otwiera punkty wyjścia, własny podział EDO, dokładne proporcje i paletę "
-     "stopni."},
+    {"Tuning of the next generation. Open the starting points, a custom EDO, exact ratios and custom degrees.",
+     "Strój następnego generowania. Otwiera punkty wyjścia, własny podział EDO, dokładne proporcje i własne "
+     "stopnie."},
+    {"Tonic", "Tonika"},
+    {"Western scales", "Skale zachodnie"},
+    {"Two step sizes (MOS)", "Dwie wielkości kroku (MOS)"},
+    {"Diatonic", "Diatoniczna"},
+    {"Antidiatonic", "Antydiatoniczna"},
+    {"Pentatonic", "Pentatonika"},
+    {"The degree the scale starts on. Phrases end on it and resolving chords contain it. Applies to the next "
+     "search.",
+     "Stopień, od którego zaczyna się skala. Frazy kończą się na nim, a akordy rozwiązania go zawierają. Dotyczy "
+     "następnej generacji."},
+    {"Scales of this tuning: Western scales where the tuning has letter names, scales with two step sizes (MOS) "
+     "and the harmonic series. Applies to the next search; custom degrees are entered on the Tuning / MIDI page.",
+     "Skale tego stroju: skale zachodnie tam, gdzie strój ma nazwy literowe, skale o dwóch wielkościach kroku "
+     "(MOS) i szereg harmoniczny. Dotyczy następnej generacji; własne stopnie wpisuje się w panelu Strój / MIDI."},
     {"Pitch range of the next search, in octaves above the base pitch.",
      "Zakres wysokości następnego generowania, w oktawach nad podstawą."},
     {"Frequency of degree 0. Existing phrases keep their own base pitch.",
@@ -133,6 +147,19 @@ const Entry exact[]{
     {"Custom EDO", "Własny podział EDO"},
     {"Exact ratios", "Dokładne proporcje"},
     {"Simple ratios", "Proste proporcje"},
+    {"Scale and tonic", "Skala i tonika"},
+    {"Scale and tonic gives the phrase a tonal centre: strong beats favour degrees that sound stable above the "
+     "tonic, melodies move by scale steps and end on the tonic. Consonance is harmonic entropy.",
+     "Skala i tonika daje frazie środek tonalny: mocne części taktu wolą stopnie, które brzmią stabilnie nad "
+     "toniką, melodia idzie krokami skali i kończy się na tonice. Konsonans liczy entropia harmoniczna."},
+    {"Hierarchy", "Hierarchia"},
+    {"Harmonicity", "Harmoniczność"},
+    {"Variety", "Różnorodność"},
+    {"Movement", "Ruch"},
+    {"Closure", "Zamknięcie"},
+    {"Repetition and accents", "Powtórzenia i akcenty"},
+    {"Scale motion", "Ruch po skali"},
+    {"Chord tones", "Dźwięki akordu"},
     {"Scale steps", "Stopnie skali"},
     {"Harmonic series", "Szereg harmoniczny"},
     {"All degrees", "Wszystkie stopnie"},
@@ -145,10 +172,10 @@ const Entry exact[]{
      "Melodia chętniej przechodzi na sąsiedni stopień palety. Akordy dobierają dźwięki co drugi stopień."},
     {"Harmonic series favours intervals and chord tones near the overtones of a shared fundamental.",
      "Generator szuka dźwięków bliskich alikwotom wspólnego tonu podstawowego."},
-    {"Octave-relative degree numbers, starting at 0. Example in 19-EDO: 0 3 6 8 11 14 17. Empty uses the complete "
-     "pitch space. Applies to the next search; locked notes retain their pitches.",
-     "Numery stopni w oktawie, od 0. Przykład w 19-EDO: 0 3 6 8 11 14 17. Puste pole używa całego stroju. "
-     "Dotyczy następnej generacji; blokady zachowują wysokości."},
+    {"Degree numbers above the tonic within an octave, starting at 0. Example in 19-EDO: 0 3 6 8 11 14 17. Empty "
+     "uses the complete pitch space. Applies to the next search; locked notes retain their pitches.",
+     "Numery stopni nad toniką w obrębie oktawy, od 0. Przykład w 19-EDO: 0 3 6 8 11 14 17. Puste pole używa "
+     "całego stroju. Dotyczy następnej generacji; blokady zachowują wysokości."},
     {"2-72 increasing fractions from 1/1 to below 2/1. The octave repeats automatically.",
      "Od 2 do 72 rosnących ułamków od 1/1 do wartości poniżej 2/1. Oktawa powtarza się automatycznie."},
     {"Reward proximity to simple frequency ratios. A harmonic-timbre heuristic, not a universal measure of beauty.",

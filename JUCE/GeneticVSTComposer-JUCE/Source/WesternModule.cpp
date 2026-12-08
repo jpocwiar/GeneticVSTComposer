@@ -13,6 +13,28 @@ class WesternModule final : public Module {
     std::vector<SystemChoice> systems() const override {
         return {{"12-tet", "12-TET", pitch::standard12(), pitch::midiZeroHz}};
     }
+    // The engine's scales by number, as the Scale parameters choose them.
+    std::vector<pitch::Scale> scales(const pitch::Tuning&) const override {
+        static const char* names[]{"Major",          "Natural minor", "Dorian",     "Mixolydian",
+                                   "Major pentatonic", "Minor pentatonic", "Harmonic minor", "Lydian",
+                                   "Chromatic",      "Maqam Saba",    "Phrygian",   "Locrian",
+                                   "Melodic minor",  "Whole tone",    "Blues",      "Phrygian dominant"};
+        std::vector<pitch::Scale> result;
+        for (int i = 0; i < 16; ++i) {
+            pitch::Scale s;
+            s.id = "western:" + std::to_string(i);
+            s.name = names[i];
+            s.group = i == 8 ? pitch::ScaleGroup::all : pitch::ScaleGroup::western;
+            s.degrees = composer::scaleIntervals(i);
+            result.push_back(std::move(s));
+        }
+        return result;
+    }
+    // MIDI key names with sharps and middle C as C4, like the piano roll.
+    std::string pitchName(const pitch::Tuning&, double, int degree, int) const override {
+        static const char* names[]{"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+        return names[((degree % 12) + 12) % 12] + std::to_string(degree / 12 - 1);
+    }
     std::vector<composer::Clip> generateMelody(const Request& request, const MelodyContext& context,
                                                const std::atomic<bool>& cancelled,
                                                const Progress& progress) const override {

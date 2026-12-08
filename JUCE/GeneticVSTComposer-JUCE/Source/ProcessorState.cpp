@@ -858,6 +858,13 @@ void Processor::appendClipMidi(juce::MidiMessageSequence& sequence, const compos
     const int output = tuned ? (clip.polyphonic || cached.microOutput->load() > 0.5f ? 2 : 1) : plainMidi ? 0 : microtonalOutput();
     const int range = output == 2 ? mpeBendRange : tuned ? 2 : int(param("bendRange"));
     microtonalSetup(output, range, [&](const juce::MidiMessage& m) { sequence.addEvent(m); });
+    // Fit to scale shapes exported melodies of another tuning as it shapes playback; chords keep
+    // their pitches.
+    TunedScaleFit fit;
+    if (tuned && !plainMidi && cached.snap->load() > 0.5f) {
+        std::lock_guard<std::mutex> lock(documentMutex);
+        fit = tunedScaleFit(microSettingsLocked());
+    }
     std::array<double, 17> channelEnd;
     channelEnd.fill(-1.0);
     for (int i = 0; i < clip.count; ++i) {
@@ -872,7 +879,7 @@ void Processor::appendClipMidi(juce::MidiMessageSequence& sequence, const compos
             channelEnd[size_t(channel)] = n.start + n.duration;
         }
         // The sounding pitch as a key and offset: a degree's frequency in other tunings.
-        const auto sounding = tuned ? pitch::midiPitch(pitch::frequency(clip.tuning, clip.baseHz, n.pitch))
+        const auto sounding = tuned ? pitch::midiPitch(fit.apply(clip, pitch::frequency(clip.tuning, clip.baseHz, n.pitch)))
                                     : pitch::MidiPitch{n.pitch, double(n.cents)};
         if (output != 0) {
             auto bend = juce::MidiMessage::pitchWheel(channel, bendPosition(sounding.cents, range));

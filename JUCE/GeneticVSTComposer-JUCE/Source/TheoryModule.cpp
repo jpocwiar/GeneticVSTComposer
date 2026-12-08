@@ -2,7 +2,7 @@
 
 namespace theory {
 const std::vector<const Module*>& modules() {
-    static const std::vector<const Module*> all{&westernModule(), &microtonalModule()};
+    static const std::vector<const Module*> all{&westernModule(), &generalModule()};
     return all;
 }
 const Module* findModule(std::string_view id) {
@@ -12,8 +12,8 @@ const Module* findModule(std::string_view id) {
     return nullptr;
 }
 const Module& moduleFor(const pitch::Tuning& tuning, double baseHz) {
-    if (microtonalModule().owns(tuning, baseHz))
-        return microtonalModule();
+    if (generalModule().owns(tuning, baseHz))
+        return generalModule();
     return westernModule();
 }
 } // namespace theory

@@ -83,6 +83,56 @@ void testDegreePalettes() {
     check(setDegreePalette(ratios, "", error) && ratios.paletteCount == 0, "clearing the degree palette failed");
 }
 
+// The tonic (D10): the palette lies above it, melodies close on it and the resolving chord
+// contains it.
+void testTonic() {
+    using namespace microtonal;
+    std::atomic<bool> cancelled{false};
+    Settings s;
+    s.tuning = pitch::edo(19);
+    s.grammar = PitchGrammar::scaleSteps;
+    s.population = 48;
+    s.generations = 40;
+    std::string error;
+    check(setDegreePalette(s, "0 3 6 8 11 14 17", error), "tonic palette");
+    s.tonic = 5;
+    check(valid(s), "tonic 5 of 19-EDO was rejected");
+    for (int tonic : {-1, 19}) {
+        auto wrong = s;
+        wrong.tonic = tonic;
+        check(!valid(wrong), "a tonic outside the tuning was accepted");
+    }
+    const auto inScale = [&](int pitch) {
+        const int above = ((pitch - s.tonic) % 19 + 19) % 19;
+        return std::find(s.palette.begin(), s.palette.begin() + s.paletteCount, above) !=
+               s.palette.begin() + s.paletteCount;
+    };
+    int closed = 0;
+    for (uint32_t seed = 1; seed <= 6; ++seed) {
+        s.seed = seed;
+        const auto melody = generate(s, nullptr, cancelled);
+        check(valid(melody) && melody.count > 0, "melody on a tonic failed");
+        for (int i = 0; i < melody.count; ++i)
+            check(inScale(melody.notes[size_t(i)].pitch), "melody left the scale above its tonic");
+        closed += melody.notes[size_t(melody.count - 1)].pitch % 19 == s.tonic;
+    }
+    check(closed >= 5, "melodies did not close on the tonic");
+    ChordSettings cs;
+    cs.resolve = true;
+    s.seed = 3;
+    const auto chords = generateChords(s, cs, cancelled);
+    check(valid(chords) && chords.count > 0, "chords on a tonic failed");
+    double last = 0;
+    for (int i = 0; i < chords.count; ++i) {
+        check(inScale(chords.notes[size_t(i)].pitch), "chords left the scale above their tonic");
+        last = std::max(last, chords.notes[size_t(i)].start);
+    }
+    bool resolved = false;
+    for (int i = 0; i < chords.count; ++i)
+        resolved |= chords.notes[size_t(i)].start == last && chords.notes[size_t(i)].pitch % 19 == s.tonic;
+    check(resolved, "the resolving chord lacks the tonic");
+}
+
 void testPitchGrammars() {
     using namespace microtonal;
     Settings s;
@@ -148,7 +198,7 @@ void testPitchGrammars() {
     check(!setGeneratedPalette(s, 5, error) && s.paletteCount == 0,
           "EDO fifth chain silently changed a just-intonation scale");
     std::atomic<bool> cancelled{false};
-    for (auto grammar : {PitchGrammar::scaleSteps, PitchGrammar::harmonicSeries}) {
+    for (auto grammar : {PitchGrammar::scaleSteps, PitchGrammar::harmonicSeries, PitchGrammar::scaleTonic}) {
         s.grammar = grammar;
         Stats stats;
         const auto chords = generateChords(s, {}, cancelled, [&](const Stats& v) { stats = v; });
@@ -160,6 +210,210 @@ void testPitchGrammars() {
                   std::abs(evaluate(melody, s, &chords).total - stats.best.total) < 1e-9,
               "grammar chord-conditioned melody lost its evaluated winner");
     }
+}
+
+// Rule 3 "Scale and tonic" (D12, D13): harmonic entropy, stable degrees above the tonic on strong
+// beats, scale-step motion, chord tones and closure on the tonic.
+void testScaleAndTonicRule() {
+    using namespace microtonal;
+    std::atomic<bool> cancelled{false};
+    Settings s;
+    s.tuning = pitch::edo(19);
+    s.population = 48;
+    s.generations = 40;
+    s.beats = 8;
+    std::string error;
+    check(setDegreePalette(s, "0 3 6 8 11 14 17", error), "rule 3 palette");
+    s.grammar = PitchGrammar::scaleTonic;
+    check(valid(s), "rule 3 was rejected");
+    auto beyond = s;
+    beyond.grammar = static_cast<PitchGrammar>(4);
+    check(!valid(beyond), "an unknown rule was accepted");
+    auto phrase = [&](std::initializer_list<int> degrees) {
+        Clip c;
+        c.tuning = s.tuning;
+        c.length = double(degrees.size());
+        for (int d : degrees) {
+            c.notes[size_t(c.count)] = {double(c.count), 1., d, 90};
+            ++c.count;
+        }
+        return c;
+    };
+    check(evaluate(phrase({0, 11, 0, 11}), s).hierarchy > evaluate(phrase({3, 17, 3, 17}), s).hierarchy + 0.2,
+          "rule 3 found the second and seventh as stable as the tonic and fifth");
+    check(evaluate(phrase({0, 3, 6, 3}), s).scaleMotion > evaluate(phrase({0, 8, 17, 8}), s).scaleMotion,
+          "rule 3 did not prefer scale steps");
+    check(evaluate(phrase({0, 11, 0, 11}), s).consonance > evaluate(phrase({0, 3, 0, 3}), s).consonance,
+          "rule 3 found a 19-EDO whole tone as consonant as its fifth");
+    check(evaluate(phrase({6, 3, 0}), s).closure == 1.0 && evaluate(phrase({0, 3, 6}), s).closure < 0.5,
+          "rule 3 closure does not target the tonic");
+    // The tonic moves the hierarchy: on D (degree 3) the same phrase is more stable.
+    auto onD = s;
+    onD.tonic = 3;
+    check(evaluate(phrase({3, 14, 3, 14}), onD).hierarchy > evaluate(phrase({3, 14, 3, 14}), s).hierarchy,
+          "rule 3 stability ignored the tonic");
+
+    // Explain score: named terms add up to the total, with and without chords, for every rule.
+    const auto chords = generateChords(s, {}, cancelled);
+    check(valid(chords) && chords.count > 0, "rule 3 chords");
+    for (auto grammar : {PitchGrammar::ratioAffinity, PitchGrammar::scaleSteps, PitchGrammar::harmonicSeries,
+                         PitchGrammar::scaleTonic})
+        for (bool withChords : {false, true}) {
+            auto rule = s;
+            rule.grammar = grammar;
+            const auto melody = generate(rule, nullptr, cancelled, {}, nullptr, withChords ? &chords : nullptr);
+            const auto score = evaluate(melody, rule, withChords ? &chords : nullptr);
+            const auto terms = scoreTerms(score, rule, withChords);
+            double sum = 0;
+            for (const auto& term : terms)
+                sum += term.points;
+            check(std::abs(sum - score.total) < 1e-9, "score terms do not add up to the total");
+            const size_t expected = grammar != PitchGrammar::scaleTonic ? 5 : withChords ? 8 : 7;
+            check(terms.size() == expected, "score terms of a rule changed");
+            if (grammar == PitchGrammar::scaleTonic)
+                for (double part : {score.consonance, score.hierarchy, score.scaleMotion, score.chordTones})
+                    check(part >= 0 && part <= 1, "a rule 3 part left 0-1");
+        }
+
+    // A tonal centre: against rule 1 on the same seeds, rule 3 puts more stable degrees on strong
+    // beats and ends on the tonic more often.
+    double hierarchy[2]{}, closed[2]{};
+    for (uint32_t seed = 1; seed <= 6; ++seed)
+        for (int r = 0; r < 2; ++r) {
+            auto rule = s;
+            rule.seed = seed;
+            rule.grammar = r ? PitchGrammar::scaleTonic : PitchGrammar::scaleSteps;
+            const auto melody = generate(rule, nullptr, cancelled);
+            hierarchy[r] += evaluate(melody, s).hierarchy;
+            closed[r] += melody.notes[size_t(melody.count - 1)].pitch % 19 == 0;
+        }
+    check(hierarchy[1] > hierarchy[0], "rule 3 did not favour stable degrees");
+    check(closed[1] >= closed[0] && closed[1] >= 5, "rule 3 did not end on the tonic");
+}
+
+// Rule 3 chords (D14): templates on scale degrees, labels from the tones, the reserve.
+void testChordTemplates() {
+    using namespace microtonal;
+    std::atomic<bool> cancelled{false};
+    auto settings = [](int divisions, const char* degrees) {
+        Settings s;
+        s.tuning = pitch::edo(divisions);
+        s.population = 40;
+        s.generations = 30;
+        s.beats = 16;
+        s.grammar = PitchGrammar::scaleTonic;
+        std::string error;
+        check(setDegreePalette(s, degrees, error), "template palette");
+        return s;
+    };
+    const ChordSettings plain;
+    auto major12 = settings(12, "0 2 4 5 7 9 11");
+    const auto major31 = settings(31, "0 5 10 13 18 23 28");
+    const auto super17 = settings(17, "0 3 6 7 10 13 16");
+    const auto oneiro13 = settings(13, "0 2 4 5 7 9 10 12");
+    check(usesChordTemplates(major12, plain) && usesChordTemplates(major31, plain) &&
+              usesChordTemplates(super17, plain),
+          "a diatonic scale has no template chords");
+    check(!usesChordTemplates(oneiro13, plain), "13-EDO oneirotonic did not fall back to stacked chords");
+    // The chain-of-fifths diatonic of 53-EDO has Pythagorean thirds (21.5 c from 5/4): only sus
+    // chords fit, and sus2 and sus4 are one type, so it falls back too.
+    check(!usesChordTemplates(settings(53, "0 9 18 22 31 40 49"), plain), "53-EDO sus chords counted as two types");
+    auto older = major12;
+    older.grammar = PitchGrammar::scaleSteps;
+    check(!usesChordTemplates(older, plain), "an older rule used templates");
+    auto two = plain;
+    two.voices = 2;
+    check(!usesChordTemplates(major12, two), "two voices used templates");
+
+    auto typeOf = [](const pitch::ChordLabel& label) {
+        return label.type < 0 ? std::string() : std::string(pitch::chordTemplates()[size_t(label.type)].id);
+    };
+    auto cells = [](const Clip& c) {
+        int count = 0;
+        for (int i = 0; i < c.count; ++i)
+            count += i == 0 || c.notes[size_t(i)].start != c.notes[size_t(i - 1)].start;
+        return count;
+    };
+    // D major in 12-EDO without Colour: triads and sus chords of the scale, the last on the tonic.
+    major12.tonic = 2;
+    auto colourless = plain;
+    colourless.colour = 0;
+    const auto dMajor = generateChords(major12, colourless, cancelled);
+    check(valid(dMajor) && dMajor.count > 0, "12-EDO template chords were not generated");
+    check(same(dMajor, generateChords(major12, colourless, cancelled)), "template chords are not deterministic");
+    const auto dLabels = chordLabels(dMajor);
+    check(int(dLabels.size()) == cells(dMajor), "one label per chord");
+    for (const auto& label : dLabels) {
+        const auto type = typeOf(label);
+        check(type == "maj" || type == "min" || type == "sus4" || type == "sus2",
+              "a colourless 12-EDO chord is not a triad of the scale");
+        bool inScale = false;
+        for (int i = 0; i < major12.paletteCount; ++i)
+            inScale |= (major12.palette[size_t(i)] + major12.tonic) % 12 == label.root;
+        check(inScale, "a colourless chord root is outside D major");
+    }
+    check(evaluateChords(dMajor, major12, colourless).closure == 1.0, "the last chord does not stand on the tonic");
+    const auto finalType = typeOf(dLabels.back());
+    check(dLabels.back().root == 2 && finalType != "sus2" && finalType != "sus4", "the resolution is suspended");
+
+    // 17-EDO has no 4:5:6, so its diatonic chords are subminor, supermajor and their relatives.
+    const auto chords17 = generateChords(super17, plain, cancelled);
+    for (const auto& label : chordLabels(chords17)) {
+        check(label.type >= 0, "a 17-EDO rule 3 chord has no template");
+        check(typeOf(label) != "maj" && typeOf(label) != "min", "17-EDO produced a 4:5:6 or 10:12:15");
+    }
+
+    // Colour moves 31-EDO from triads to sevenths; a new voicing keeps every label.
+    int sevenths[2]{};
+    for (uint32_t seed = 1; seed <= 4; ++seed)
+        for (int bright = 0; bright < 2; ++bright) {
+            auto s = major31;
+            s.seed = seed;
+            auto c = plain;
+            c.voices = 4;
+            c.colour = bright;
+            const auto chords = generateChords(s, c, cancelled);
+            const auto labels = chordLabels(chords);
+            for (const auto& label : labels) {
+                check(label.type >= 0, "a 31-EDO rule 3 chord has no template");
+                const auto type = typeOf(label);
+                sevenths[bright] += type == "h7" || type == "maj7" || type == "m7";
+            }
+            auto open = c;
+            open.voicing = 1;
+            const auto revoiced = chordLabels(revoiceChords(chords, s, open));
+            check(revoiced.size() == labels.size(), "revoice changed the number of chords");
+            for (size_t i = 0; i < labels.size(); ++i)
+                check(revoiced[i].root == labels[i].root && revoiced[i].type == labels[i].type,
+                      "revoice changed a chord label");
+        }
+    check(sevenths[1] > sevenths[0], "Colour did not favour seventh chords");
+    // At 100 % Colour the harmonic seventh, one tone outside the diatonic scale, is admitted fully.
+    {
+        auto c = plain;
+        c.voices = 4;
+        c.colour = 1;
+        int harmonic = 0;
+        for (const auto& label : chordLabels(generateChords(major31, c, cancelled)))
+            harmonic += typeOf(label) == "h7";
+        check(harmonic > 0, "31-EDO at full Colour has no 4:5:6:7");
+    }
+
+    // The reserve still makes chords.
+    const auto stacked = generateChords(oneiro13, plain, cancelled);
+    check(valid(stacked) && stacked.count > 0, "the 13-EDO reserve made no chords");
+
+    // Over template chords, rule 3 melodies put more chord tones on strong beats than rule 1.
+    double chordTones[2]{};
+    for (uint32_t seed = 1; seed <= 6; ++seed)
+        for (int r = 0; r < 2; ++r) {
+            auto s = major12;
+            s.seed = seed;
+            s.grammar = r ? PitchGrammar::scaleTonic : PitchGrammar::scaleSteps;
+            const auto melody = generate(s, nullptr, cancelled, {}, nullptr, &dMajor);
+            chordTones[r] += evaluate(melody, major12, &dMajor).chordTones;
+        }
+    check(chordTones[1] > chordTones[0], "rule 3 melodies ignore the chord tones");
 }
 
 void testCombinedLimits() {
@@ -454,6 +708,9 @@ int main() {
         testSharedRhythmAndHarmony();
         testCombinedLimits();
         testDegreePalettes();
+        testTonic();
+        testScaleAndTonicRule();
+        testChordTemplates();
         testPitchGrammars();
         std::cout << "Microtonal engine: EDO / rational pitches, exact Hz, independent fitness, real GA, "
                      "determinism and cancellation passed.\n";

@@ -30,8 +30,8 @@ void registry() {
     using theory::Feature;
     check(theory::modules().size() == 2, "two modules");
     const auto& western = theory::westernModule();
-    const auto& micro = theory::microtonalModule();
-    check(theory::findModule("western12") == &western && theory::findModule("microtonal") == &micro &&
+    const auto& micro = theory::generalModule();
+    check(theory::findModule("western12") == &western && theory::findModule("general") == &micro &&
               theory::findModule("maqam") == nullptr,
           "module lookup");
     composer::Clip standard;
@@ -58,6 +58,18 @@ void registry() {
                    Feature::riffFamily, Feature::bass, Feature::compose, Feature::aiIdeas,
                    Feature::passingMicrotones})
         check(!micro.supports(f), "microtonal module does not claim Western tools");
+    // Scales and names for the shared UI (stage 1, D9 and D11).
+    check(western.pitchName(pitch::standard12(), pitch::midiZeroHz, 61, 0) == "C#4" &&
+              western.pitchName(pitch::standard12(), pitch::midiZeroHz, 0, 0) == "C-1",
+          "Western note names");
+    check(micro.pitchName(pitch::edo(31), 130.8127826503, 1, 0) == "^C3", "general module note names");
+    const auto westernScales = western.scales(pitch::standard12());
+    check(westernScales.size() == 16 && westernScales[6].degrees == composer::scaleIntervals(6),
+          "Western scales are the engine's");
+    for (const auto& s : westernScales)
+        if (const auto spelled = pitch::findScale(pitch::edo(12), s.id))
+            check(spelled->degrees == s.degrees, "spelled 12-EDO scale differs from the Western one: " + s.id);
+    check(micro.scales(pitch::edo(22)).back().id == "all", "general module scale catalog");
 }
 
 void western() {
@@ -121,7 +133,7 @@ void western() {
 }
 
 void microtonalModule() {
-    const auto& module = theory::microtonalModule();
+    const auto& module = theory::generalModule();
     std::atomic<bool> cancelled{false};
     std::string error;
     struct Case {

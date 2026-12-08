@@ -2,6 +2,7 @@
 #include "ChordGenerator.h"
 #include "ComposerEngine.h"
 #include "MicrotonalEngine.h"
+#include "PitchTheory.h"
 #include "TuningSystem.h"
 #include <atomic>
 #include <functional>
@@ -58,10 +59,12 @@ struct MelodyContext {
     const composer::Clip* chords = nullptr;              // voiced chords to compose against
     const std::vector<composer::Clip>* mates = nullptr;  // extra crossover parents
 };
-// The voiced chords always; chord symbols only where the theory names its chords.
+// The voiced chords always; chord symbols only where the theory names its chords. Western
+// symbols are composer::Harmony; the general module labels each chord with a template (D14).
 struct Chords {
     composer::Harmony symbols;
     composer::Clip voiced;
+    std::vector<pitch::ChordLabel> labels;
 };
 
 class Module {
@@ -72,6 +75,9 @@ class Module {
     // Whether this module composes in the tuning at this base.
     virtual bool owns(const pitch::Tuning&, double baseHz) const = 0;
     virtual std::vector<SystemChoice> systems() const = 0;
+    // The scales a tuning offers (D9) and the name of a degree (D11), for the shared UI.
+    virtual std::vector<pitch::Scale> scales(const pitch::Tuning&) const = 0;
+    virtual std::string pitchName(const pitch::Tuning&, double baseHz, int degree, int tonic) const = 0;
     // Ranked melodies, best first. Empty when cancelled or when the request is invalid.
     virtual std::vector<composer::Clip> generateMelody(const Request&, const MelodyContext&,
                                                        const std::atomic<bool>& cancelled,
@@ -85,10 +91,10 @@ class Module {
 };
 
 const Module& westernModule();
-const Module& microtonalModule();
+const Module& generalModule();
 const std::vector<const Module*>& modules();
 const Module* findModule(std::string_view id);
-// Standard 12-TET belongs to the Western module, every other valid tuning to the microtonal one.
+// Standard 12-TET belongs to the Western module, every other valid tuning to the general one.
 // An invalid tuning falls back to Western, as composer::sanitise falls back to 12-TET.
 const Module& moduleFor(const pitch::Tuning&, double baseHz);
 inline const Module& moduleFor(const composer::Clip& clip) { return moduleFor(clip.tuning, clip.baseHz); }

@@ -132,8 +132,13 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
         microtonal::ChordSettings chordSettings;
         microtonal::Clip chords;
         microtonal::Stats chordStats;
+        // The catalog scale of the palette (pitch::Scale id), or empty when not chosen.
+        std::string scale;
     };
     MicrotonalWorkspace microtonalSnapshot() const;
+    // Chooses a scale of the current tuning (D9) on a tonic (D10). "custom" keeps the palette and
+    // moves it to the new tonic.
+    juce::Result setMicrotonalScale(const std::string& scaleId, int tonic);
     // Sessions from before the single bank kept a second bank. It stays here until the user swaps
     // it in or discards it (docs/TUNING_SYSTEMS_PLAN_PL.md, D3).
     bool hasArchivedBank() const;
@@ -158,6 +163,9 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     }
     void generateMicrotonal(bool evolve);
     void generateMicrotonalChords(bool withMelody = false);
+    // Every search draws its seed from one random source, seeded from the clock. A fixed seed
+    // makes the following searches repeatable (listening set, tests). Message thread only.
+    void setSearchSeed(juce::int64 seed) { seedGenerator.setSeed(seed); }
     void generateMicrotonalFromChords();
     juce::Result setMicrotonalChordSettings(const microtonal::ChordSettings&);
     juce::Result revoiceMicrotonalChords();
@@ -188,6 +196,11 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     pitch::Tuning microtonalTuning() const {
         std::lock_guard<std::mutex> lock(documentMutex);
         return microModule.settings.tuning;
+    }
+    // The catalog id of the chosen scale, or empty when only the palette is known.
+    std::string microtonalScale() const {
+        std::lock_guard<std::mutex> lock(documentMutex);
+        return microModule.scale;
     }
     int microtonalPlaybackSource() const { return microPlaybackSource.load(); }
     void startMicrotonalAudition(int source = 0);
@@ -403,13 +416,18 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     struct MicrotonalModuleState {
         // New phrases span the shared bar count. A length in beats (bars == 0) stays for older
         // workspaces and for chords that end inside a bar.
+        // A new session composes with "Scale and tonic" in the diatonic scale (D13). In the
+        // default 7-EDO that is every degree; another tuning chosen later keeps the major scale.
         microtonal::Settings settings = [] {
             microtonal::Settings s;
             s.bars = 4;
+            s.grammar = microtonal::PitchGrammar::scaleTonic;
             return s;
         }();
         microtonal::ChordSettings chordSettings;
         microtonal::Stats stats, chordStats;
+        // UI identity of the palette; the engine reads only the palette and the tonic.
+        std::string scale = "western:0";
     };
     static bool readMicrotonalState(const juce::ValueTree&, MicrotonalModuleState&, LegacyMicrotonalDocument&);
     // The selected phrase and the chords as the microtonal engine sees them.
@@ -507,6 +525,18 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
         int source = 0, slot = 0;
     };
     MicroPlaybackSnapshot pendingMicro, audioMicro;
+    // Fit to scale for a phrase in another tuning: the tuned workspace's scale as degrees above
+    // degree 0. It applies only to phrases in that tuning; the main player keeps its own copy.
+    struct TunedScaleFit {
+        bool enabled = false;
+        pitch::Tuning tuning;
+        std::array<int, pitch::maxDegrees> degrees{};
+        int count = 0;
+        double apply(const composer::Clip&, double hz) const noexcept;
+    };
+    static TunedScaleFit tunedScaleFit(const microtonal::Settings&) noexcept;
+    TunedScaleFit audioScaleFit;
+    uint64_t audioScaleFitRevision = 0;
     // When pads are armed, prepare playable solo/combined variations outside the callback.
     std::unique_ptr<microtonal::Bank> pendingMicroPads, audioMicroPads;
     bool newMicroPads = false;

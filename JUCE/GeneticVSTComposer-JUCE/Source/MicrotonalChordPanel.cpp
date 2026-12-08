@@ -31,6 +31,10 @@ struct MicrotonalChordPanel::Impl {
     juce::Result pairAvailability = juce::Result::ok();
     std::unique_ptr<juce::FileChooser> chooser;
     std::vector<juce::File> temporaryFiles;
+    // Rule 3 chord labels (D14), one per chord of the displayed clip, and whether the chords of the
+    // next search stack every other scale degree instead.
+    std::vector<pitch::ChordLabel> labels;
+    bool stacked = false;
     bool updating = false;
     int language = -1;
     uint64_t revision = 0;
@@ -111,6 +115,24 @@ struct MicrotonalChordPanel::Impl {
             for (int i = 0; i < impl.clip.count; ++i) {
                 g.setColour(i == selected ? accent : violet.withAlpha(0.8f));
                 g.fillRoundedRectangle(noteBounds(i, highest), 2);
+            }
+            g.setFont(font(11, true));
+            for (int i = 0, chord = 0; i < impl.clip.count; ++i) {
+                const auto& n = impl.clip.notes[size_t(i)];
+                if (i > 0 && n.start == impl.clip.notes[size_t(i - 1)].start)
+                    continue;
+                const int index = chord++;
+                if (size_t(index) >= impl.labels.size())
+                    break;
+                const auto symbol = pitch::chordSymbol(impl.clip.tuning, impl.clip.baseHz,
+                                                       impl.labels[size_t(index)], impl.settings.tonic);
+                if (symbol.empty())
+                    continue;
+                const float x = area.getX() + float(n.start / impl.clip.length) * area.getWidth();
+                const float width = std::max(8.0f, float(n.duration / impl.clip.length) * area.getWidth() - 4);
+                g.setColour(text.withAlpha(0.9f));
+                g.drawFittedText(juce::String::fromUTF8(symbol.c_str()), juce::Rectangle<float>(x + 3, area.getY() + 2, width, 14).toNearestInt(),
+                                 juce::Justification::left, 1, 0.7f);
             }
             if (impl.processor.isMicrotonalMode() && impl.processor.isPlaying() &&
                 impl.processor.microtonalPlaybackSource() != 0 && impl.clip.count) {
@@ -481,11 +503,31 @@ struct MicrotonalChordPanel::Impl {
                        juce::String(d / clip.tuning.divisions);
         } else
             notation = juce::String(d) + "\\" + juce::String(clip.tuning.divisions);
+        juce::String chord;
+        int index = -1;
+        for (int i = 0; i <= roll.selected; ++i)
+            index += i == 0 || clip.notes[size_t(i)].start != clip.notes[size_t(i - 1)].start;
+        if (index >= 0 && size_t(index) < labels.size() && labels[size_t(index)].type >= 0) {
+            const auto& label = labels[size_t(index)];
+            chord = "   |   " + juce::String::fromUTF8(pitch::noteName(clip.tuning, clip.baseHz, label.root,
+                                                                        settings.tonic, false).c_str()) +
+                    " " + chordTypeName(label.type);
+        }
         info.setText(notation + "   |   " + juce::String(centValue, 3) + " c   |   " +
                          juce::String(microtonal::frequency(clip, d), 3) + " Hz   |   " + tr("approx. ", "ok. ") +
                          juce::String(match.ratio.numerator) + "/" + juce::String(match.ratio.denominator) + " (" +
-                         juce::String(match.errorCents, 2) + " c)",
+                         juce::String(match.errorCents, 2) + " c)" + chord,
                      juce::dontSendNotification);
+    }
+    juce::String chordTypeName(int type) const {
+        static constexpr const char* polish[]{"kwinta",       "durowy",     "molowy",      "septymowy 4:5:6:7",
+                                              "wielki septymowy", "mały septymowy molowy", "subminorowy",
+                                              "supermajorowy", "neutralny", "sus4",        "sus2"};
+        const auto& templates = pitch::chordTemplates();
+        if (type < 0 || type >= int(templates.size()))
+            return {};
+        static_assert(sizeof(polish) / sizeof(polish[0]) == 11, "one Polish name per chord template");
+        return tr(templates[size_t(type)].name, type < 11 ? polish[type] : templates[size_t(type)].name);
     }
     void translate() {
         system.clear(juce::dontSendNotification);
@@ -500,6 +542,7 @@ struct MicrotonalChordPanel::Impl {
         system.addItem(tr("Custom EDO", "Własny podział EDO"), customEdo);
         system.addItem(tr("Exact ratios", "Dokładne proporcje"), customRatios);
         grammar.clear(juce::dontSendNotification);
+        grammar.addItem(tr("Scale and tonic", "Skala i tonika"), 4);
         grammar.addItemList({tr("Simple ratios", "Proste proporcje"), tr("Scale steps", "Stopnie skali"),
                              tr("Harmonic series", "Szereg harmoniczny")},
                             1);
@@ -563,6 +606,9 @@ struct MicrotonalChordPanel::Impl {
         settings = workspace.settings;
         pairAvailability = processor.microtonalPairAvailability();
         clip = workspace.chords;
+        labels = microtonal::chordLabels(clip);
+        stacked = settings.grammar == microtonal::PitchGrammar::scaleTonic &&
+                  !microtonal::usesChordTemplates(settings, workspace.chordSettings);
         if (clip.count == 0) {
             clip.tuning = settings.tuning;
             clip.baseHz = settings.baseHz;
@@ -596,7 +642,14 @@ struct MicrotonalChordPanel::Impl {
         }
         palettePreset.setSelectedId(paletteId, juce::dontSendNotification);
         const auto description =
-            settings.grammar == microtonal::PitchGrammar::scaleSteps
+            settings.grammar == microtonal::PitchGrammar::scaleTonic
+                ? tr("Scale and tonic gives the phrase a tonal centre: strong beats favour degrees that sound "
+                     "stable above the tonic, melodies move by scale steps and end on the tonic. Consonance "
+                     "is harmonic entropy.",
+                     "Skala i tonika daje frazie środek tonalny: mocne części taktu wolą stopnie, które brzmią "
+                     "stabilnie nad toniką, melodia idzie krokami skali i kończy się na tonice. Konsonans liczy "
+                     "entropia harmoniczna.")
+            : settings.grammar == microtonal::PitchGrammar::scaleSteps
                 ? tr("Scale steps favour neighbouring tones in melodies and alternate degrees in chords.",
                      "Melodia chętniej przechodzi na sąsiedni stopień palety. Akordy dobierają dźwięki co "
                      "drugi stopień.")
@@ -662,10 +715,18 @@ struct MicrotonalChordPanel::Impl {
         colour.setValue(cs.colour, juce::dontSendNotification);
         brightness.setValue(cs.brightness, juce::dontSendNotification);
         resolve.setToggleState(cs.resolve, juce::dontSendNotification);
-        pairHint.setText(pairAvailability.failed() ? tr("Pair   /   ", "Duet   /   ") +
-                                                         interfaceText(pairAvailability.getErrorMessage(), language)
-                                                   : juce::String(),
-                         juce::dontSendNotification);
+        // D14 reserve: say plainly when rule 3 cannot build chords from templates.
+        juce::String hint;
+        if (stacked)
+            hint = workspace.chordSettings.voices < 3
+                       ? tr("Two voices: chords stack every other scale degree.",
+                            "Dwa głosy: akordy powstają z co drugiego stopnia skali.")
+                       : tr("This scale has too few template chords, so chords stack every other scale degree.",
+                            "Ta skala ma za mało akordów ze słownika, więc akordy powstają z co drugiego stopnia skali.");
+        if (pairAvailability.failed())
+            hint += (hint.isEmpty() ? juce::String() : juce::String("   •   ")) + tr("Pair   /   ", "Duet   /   ") +
+                    interfaceText(pairAvailability.getErrorMessage(), language);
+        pairHint.setText(hint, juce::dontSendNotification);
         updating = false;
         describeNote();
         owner.repaint();

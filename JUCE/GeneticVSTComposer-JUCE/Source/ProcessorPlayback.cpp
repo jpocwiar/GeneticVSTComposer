@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PlaybackHelpers.h"
+#include "PitchTheory.h"
 #include <cmath>
 
 using Processor = GeneticVSTComposerJUCEAudioProcessor;
@@ -243,10 +244,27 @@ void Processor::startClipNote(composer::Note n, const composer::Clip& clip, int 
         return;
     }
     // A degree of another tuning sounds as the nearest key plus a bend; keys 60 and up move it by
-    // steps of the phrase's own tuning (D7).
-    const auto encoded = pitch::midiPitch(pitch::transposedFrequency(clip.tuning, clip.baseHz, n.pitch, steps));
+    // steps of the phrase's own tuning (D7). Fit to scale then pulls it to the tuned scale.
+    double hz = pitch::transposedFrequency(clip.tuning, clip.baseHz, n.pitch, steps);
+    if (!audioChordPreview && cached.snap->load() > 0.5f)
+        hz = audioScaleFit.apply(clip, hz);
+    const auto encoded = pitch::midiPitch(hz);
     n.pitch = encoded.key;
     noteOnTuned(n, encoded.cents, sourceIndex, sample, midi);
+}
+Processor::TunedScaleFit Processor::tunedScaleFit(const microtonal::Settings& s) noexcept {
+    TunedScaleFit fit;
+    fit.enabled = true;
+    fit.tuning = s.tuning;
+    fit.count = juce::jlimit(0, pitch::maxDegrees, s.paletteCount);
+    for (int i = 0; i < fit.count; ++i)
+        fit.degrees[size_t(i)] = s.palette[size_t(i)] + s.tonic;
+    return fit;
+}
+double Processor::TunedScaleFit::apply(const composer::Clip& clip, double hz) const noexcept {
+    if (!enabled || clip.standardTuning() || !pitch::sameTuning(clip.tuning, tuning))
+        return hz;
+    return pitch::fitFrequency(clip.tuning, clip.baseHz, degrees.data(), count, hz);
 }
 void Processor::noteOnTuned(const composer::Note& n, double cents, int sourceIndex, int sample,
                             juce::MidiBuffer& midi) {
@@ -459,6 +477,10 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
     bool bankChanged = false, chordsChanged = false, regionChanged = false, bassChanged = false;
     {
         juce::SpinLock::ScopedTryLockType lock(exchangeLock);
+        if (lock.isLocked() && pendingMicroRevision != audioScaleFitRevision) {
+            audioScaleFit = tunedScaleFit(pendingMicro.settings);
+            audioScaleFitRevision = pendingMicroRevision;
+        }
         if (lock.isLocked() && pendingRegionSerial != audioRegionSerial) {
             audioRequestedRegion = pendingRegion;
             const bool switchingLater = !audioChordPreview && wasPlaying &&
