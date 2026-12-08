@@ -51,6 +51,74 @@ void renderMusicalExamples(const juce::File&);
 void renderHarmonyExamples(const juce::File&, bool controls);
 void makeGoldenFixtures(const juce::File&);
 int runPluginGolden(const juce::File&, bool write);
+// Diagnostic, not part of CTest: loads every .genetic file in a directory the way Open... does and
+// reports what the bank holds after migration next to the note counts in the raw file. Nothing is
+// written. Usage: plugin_tests check-sessions <directory>
+int checkSessions(const juce::File& directory) {
+    int failures = 0;
+    const auto count = [](const juce::ValueTree& node, const char* type) {
+        int total = 0;
+        for (const auto& child : node)
+            total += child.hasType(type) ? 1 : 0;
+        return total;
+    };
+    const auto notes = [](const composer::Bank& bank) {
+        int total = 0;
+        for (const auto& clip : bank)
+            total += clip.count;
+        return total;
+    };
+    for (const auto& file : directory.findChildFiles(juce::File::findFiles, false, "*.genetic")) {
+        juce::MemoryBlock data;
+        file.loadFileAsData(data);
+        const auto xml = juce::AudioProcessor::getXmlFromBinary(data.getData(), int(data.getSize()));
+        const auto raw = xml ? juce::ValueTree::fromXml(*xml) : juce::ValueTree();
+        int rawNotes = 0;
+        for (const auto& child : raw)
+            if (child.hasType("Clip"))
+                rawNotes += count(child, "Note");
+        const auto micro = raw.getChildWithName("MicrotonalWorkspace");
+        int rawDegrees = 0, rawVariations = 0;
+        if (micro.isValid()) {
+            rawDegrees = count(micro.getChildWithName("Sequence"), "Degree");
+            for (const auto& variation : micro.getChildWithName("Variations"))
+                rawVariations += count(variation, "Degree");
+        }
+        std::cout << file.getFileName() << "\n  file: version " << raw.getProperty("version").toString()
+                  << ", Western notes " << rawNotes << ", harmony '" << raw.getProperty("harmony").toString()
+                  << "'";
+        if (micro.isValid())
+            std::cout << ", microtonal workspace v" << micro.getProperty("version").toString()
+                      << (bool(micro.getProperty("active", false)) ? " (active)" : " (inactive)") << ", sequence "
+                      << rawDegrees << " degrees, variations " << rawVariations << " degrees";
+        std::cout << "\n";
+        auto p = std::make_unique<Processor>();
+        const auto result = p->loadBank(file);
+        if (result.failed()) {
+            std::cout << "  LOAD FAILED: " << result.getErrorMessage() << "\n";
+            ++failures;
+            continue;
+        }
+        const auto bank = p->bankSnapshot();
+        int tuned = 0;
+        for (const auto& clip : bank)
+            tuned += clip.standardTuning() ? 0 : 1;
+        std::cout << "  loaded: bank " << notes(bank) << " notes, " << tuned << " slots in another tuning, chords "
+                  << p->chordClipSnapshot().count << " notes, selected " << p->selectedIndex() + 1
+                  << (p->isTunedSystem() ? ", System: microtonal" : ", System: 12-TET");
+        if (p->hasArchivedBank())
+            std::cout << ", archive " << notes(p->archivedBankSnapshot()) << " notes";
+        juce::MemoryBlock saved, again;
+        p->getStateInformation(saved);
+        auto reloaded = std::make_unique<Processor>();
+        reloaded->setStateInformation(saved.getData(), int(saved.getSize()));
+        reloaded->getStateInformation(again);
+        const bool stable = saved == again;
+        std::cout << (stable ? "\n  save/load round trip: identical\n" : "\n  save/load round trip: DIFFERENT\n");
+        failures += stable ? 0 : 1;
+    }
+    return failures == 0 ? 0 : 1;
+}
 int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI init;
 #if JUCE_WINDOWS
@@ -59,6 +127,10 @@ int main(int argc, char** argv) {
     setenv("COMPOSER_DISABLE_UI_PREFS", "1", 1);
 #endif
     const std::string requested = argc > 1 ? argv[1] : "all";
+    if (requested == "check-sessions") {
+        require(argc == 3, "session checking requires a directory");
+        return checkSessions(juce::File(argv[2]));
+    }
     if (requested == "control-previews") {
         require(argc == 3, "control preview rendering requires an output directory");
         renderMusicalControlPreviews(juce::File(argv[2]));

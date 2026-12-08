@@ -16,6 +16,7 @@ class PianoRoll : public juce::Component, public juce::SettableTooltipClient {
     double regionStart() const { return selectionStart; }
     double regionEnd() const { return selectionEnd; }
     bool hasTimeSelection() const { return selectionStart > 1.0e-8 || selectionEnd < clip.length - 1.0e-8; }
+    int chosenNote() const { return chosen; }
     void setPlayhead(double beat);
     void setActivity(const GeneticVSTComposerJUCEAudioProcessor::VisualState&, bool showingAudible,
                      bool animate, float elapsed);
@@ -33,11 +34,11 @@ class PianoRoll : public juce::Component, public juce::SettableTooltipClient {
   private:
     composer::Clip clip;
     composer::Clip reference;
-    // A phrase in another tuning is drawn at its sounding pitch: a key row plus cents. Its degrees
-    // stay in tunedSource, and only lock changes go back, so a key can never replace a degree.
-    composer::Clip tunedSource;
+    // A phrase in another tuning uses degree lanes: one row per degree of its tuning, octaves
+    // marked, and every edit stays in degrees up to the highest degree below MIDI key 127.
     bool tuned = false;
-    composer::Clip edited() const;
+    int divisions = 12, topDegree = 127;
+    int maxPitch() const { return tuned ? topDegree : 127; }
     composer::Harmony harmony;
     int low = 48, high = 79, chosen = -1;
     double playhead = -1;

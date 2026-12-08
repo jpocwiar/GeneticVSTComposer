@@ -142,13 +142,19 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     void discardArchivedBank();
     microtonal::Stats microtonalSearchStats(bool chords) const;
     juce::Result copyMelodyToMicrotonal();
+    // The module's pitch settings stay in the module. Character, rhythm, timing, search budget and
+    // transport fields go to the shared parameters (D5), the same ones the 12-TET module reads.
     juce::Result setMicrotonalSettings(const microtonal::Settings&);
     template <typename T>
     juce::Result setMicrotonalSetting(T microtonal::Settings::* field, T value) {
-        std::lock_guard<std::mutex> lock(documentMutex);
-        auto next = microModule.settings;
+        auto next = microtonalSettings();
         next.*field = value;
-        return setMicrotonalSettingsLocked(next);
+        return setMicrotonalSettings(next);
+    }
+    // The settings the module composes with: its pitch settings over the shared parameters.
+    microtonal::Settings microtonalSettings() const {
+        std::lock_guard<std::mutex> lock(documentMutex);
+        return microSettingsLocked();
     }
     void generateMicrotonal(bool evolve);
     void generateMicrotonalChords(bool withMelody = false);
@@ -170,8 +176,14 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     bool canUndoMicrotonal() const;
     bool canRedoMicrotonal() const;
     void setMicrotonalClip(microtonal::Clip);
+    // The microtonal player. It plays the duet of a melody and chords in another tuning; the main
+    // player plays single phrases in every tuning. Engaging it also selects the module's tuning.
     void setMicrotonalMode(bool);
     bool isMicrotonalMode() const { return microtonalMode.load(); }
+    // The System selector (D3): true when the next generation uses the module's tuning, false for
+    // 12-TET. Existing phrases keep their own systems either way. Choosing 12-TET stops the duet.
+    void setTunedSystem(bool);
+    bool isTunedSystem() const { return tunedSystem.load(); }
     // The tuning the microtonal module composes in next; cheap enough for the editor's timer.
     pitch::Tuning microtonalTuning() const {
         std::lock_guard<std::mutex> lock(documentMutex);
@@ -377,7 +389,9 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     void commitMicrotonalSearchLocked(const SearchJob&, const microtonal::Settings&, const microtonal::Clip& chords,
                                       std::vector<microtonal::Clip>& melodies);
     void publishMicrotonalLocked(bool searchInputsChanged = true, bool padClipsChanged = true);
-    juce::Result setMicrotonalSettingsLocked(const microtonal::Settings&);
+    juce::Result setMicrotonalSettingsLocked(const microtonal::Settings&, const microtonal::Settings& before);
+    microtonal::Settings microSettingsLocked() const;
+    void writeSharedSettings(const microtonal::Settings&, const microtonal::Settings& current);
     juce::ValueTree microtonalStateLocked() const;
     // Bank and chords of a session written before the single bank (MicrotonalWorkspace v1/v2).
     struct LegacyMicrotonalDocument {
@@ -387,7 +401,13 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
         composer::Clip chords;
     };
     struct MicrotonalModuleState {
-        microtonal::Settings settings;
+        // New phrases span the shared bar count. A length in beats (bars == 0) stays for older
+        // workspaces and for chords that end inside a bar.
+        microtonal::Settings settings = [] {
+            microtonal::Settings s;
+            s.bars = 4;
+            return s;
+        }();
         microtonal::ChordSettings chordSettings;
         microtonal::Stats stats, chordStats;
     };
@@ -429,7 +449,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     void addMusicalMeta(juce::MidiMessageSequence&, const composer::Clip&) const;
     void timerCallback() override;
     void applyHostMeter();
-    bool applyMicrotonalHostMeterLocked();
+    void setPhraseBarParameters(int bars);
     juce::MidiMessage midiTempo(bool follow, double localBpm) const;
     bool selectBestOnFinish = false;
     struct PhraseSnapshot {
@@ -476,7 +496,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     double compositionPhase = 0;
     int nextCompositionNote = 0, nextCompositionChord = 0;
     MicrotonalModuleState microModule;
-    std::atomic<bool> microtonalMode{false};
+    std::atomic<bool> microtonalMode{false}, tunedSystem{false};
     std::atomic<bool> microSearchActive{false};
     std::atomic<bool> microEvolveRequested{false};
     std::atomic<uint64_t> microRevision{1};
@@ -509,8 +529,9 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     int nextMicroNote = 0;
     bool microWasRunning = false, microWasHostPlaying = false, microHadHostPpq = false;
     std::atomic<bool> microHostMuted{false};
-    // MPE choice for phrases in other tunings, readable by exports that never take the document lock.
-    std::atomic<bool> microMpeOutput{false};
+    // Swing, gate and humanize of the last published microtonal playback, under documentMutex.
+    // The duet and the pads bake them into their clips, so a change republishes them.
+    std::array<float, 3> publishedMicroTiming{};
     composer::Bank bank;
     composer::Harmony customHarmony;
     composer::Clip grooveReference, comparison, draft, chordClip;

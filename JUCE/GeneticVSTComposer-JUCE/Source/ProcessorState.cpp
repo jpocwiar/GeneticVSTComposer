@@ -564,11 +564,14 @@ bool Processor::restore(const void* data, int size) {
         currentBankPreset = state.getProperty("presetName").toString().substring(0, 80);
         microModule = restoredMicro;
         microModule.chordStats.best =
-            microtonal::evaluateChords(microChordsLocked(), microModule.settings, microModule.chordSettings);
+            microtonal::evaluateChords(microChordsLocked(), microSettingsLocked(), microModule.chordSettings);
         microPlaybackSource.store(microSource);
         microHostMuted.store(false);
-        microtonalMode.store(bool(microState.getProperty("active", false)));
-        const bool armForm = hasCompositionRoute && !microtonalMode.load() && cached.follow->load() > 0.5f;
+        // "active" is the System selection. A restored session starts on the main player, which
+        // plays phrases in every tuning; the microtonal player waits for a duet.
+        tunedSystem.store(bool(microState.getProperty("active", false)));
+        microtonalMode.store(false);
+        const bool armForm = hasCompositionRoute && !tunedSystem.load() && cached.follow->load() > 0.5f;
         if (armForm)
             rebuildCompositionScheduleLocked(route, true);
         compositionRequested.store(armForm);
@@ -852,7 +855,7 @@ void Processor::appendClipMidi(juce::MidiMessageSequence& sequence, const compos
     // note take the member channel whose last note ended first. Plain tracks stay on channel 1.
     // Another tuning always needs bends: one channel at +-2 semitones, or MPE for chords.
     const bool tuned = !clip.standardTuning();
-    const int output = tuned ? (clip.polyphonic || microMpeOutput.load() ? 2 : 1) : plainMidi ? 0 : microtonalOutput();
+    const int output = tuned ? (clip.polyphonic || cached.microOutput->load() > 0.5f ? 2 : 1) : plainMidi ? 0 : microtonalOutput();
     const int range = output == 2 ? mpeBendRange : tuned ? 2 : int(param("bendRange"));
     microtonalSetup(output, range, [&](const juce::MidiMessage& m) { sequence.addEvent(m); });
     std::array<double, 17> channelEnd;

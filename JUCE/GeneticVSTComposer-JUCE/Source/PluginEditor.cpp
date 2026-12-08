@@ -5,7 +5,7 @@
 #include "CompositionPanel.h"
 #include "EditorFormat.h"
 #include "InterfaceText.h"
-#include "MicrotonalComposerPanel.h"
+#include "MicrotonalChordPanel.h"
 #include "TheoryModule.h"
 #include <cmath>
 using namespace palette;
@@ -283,6 +283,90 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     systemSelector.addItem("Other tunings...", 2);
     systemSelector.setSelectedId(1, juce::dontSendNotification);
     systemSelector.onChange = [this] { chooseSystem(); };
+    // Pitch settings of the microtonal module for the Melody page in another system (D5).
+    for (auto* c : std::initializer_list<juce::Component*>{&tuningButton, &copyMelody, &pitchRule, &tuningPreset,
+                                                           &palettePreset, &consonance, &octaves, &baseHz,
+                                                           &divisions, &ratiosEntry, &degreeEntry, &applyRatios,
+                                                           &applyDegrees})
+        addChildComponent(*c);
+    tuningButton.setComponentID("tuning-details");
+    tuningButton.onClick = [this] { showWorkflowPage(5); };
+    copyMelody.setComponentID("copy-melody");
+    copyMelody.onClick = [this] { report(processor.copyMelodyToMicrotonal()); };
+    pitchRule.setComponentID("pitch-rule");
+    pitchRule.onChange = [this] {
+        auto s = processor.microtonalSettings();
+        s.grammar = static_cast<microtonal::PitchGrammar>(juce::jlimit(0, 2, pitchRule.getSelectedId() - 1));
+        commitTuning(s);
+    };
+    tuningPreset.setComponentID("tuning-preset");
+    tuningPreset.onChange = [this] { chooseTuningPreset(); };
+    palettePreset.setComponentID("degree-palette-preset");
+    palettePreset.onChange = [this] {
+        auto s = processor.microtonalSettings();
+        const int id = palettePreset.getSelectedId();
+        std::string error;
+        if (id == 1)
+            s.paletteCount = 0;
+        else if (id == 99 || !microtonal::setGeneratedPalette(s, id, error))
+            return;
+        commitTuning(s);
+    };
+    consonance.setComponentID("character-consonance");
+    consonance.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+    consonance.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 52, 18);
+    consonance.setRotaryParameters(juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f,
+                                   true);
+    consonance.setRange(0, 1, 0.01);
+    consonance.setDoubleClickReturnValue(true, microtonal::Settings{}.consonance);
+    consonance.textFromValueFunction = [](double v) { return juce::String(int(std::round(v * 100))) + "%"; };
+    consonance.valueFromTextFunction = [](const juce::String& value) { return value.getDoubleValue() / 100.0; };
+    consonance.getProperties().set("accentColour", int(gold.getARGB()));
+    consonance.onValueChange = [this] {
+        auto s = processor.microtonalSettings();
+        s.consonance = consonance.getValue();
+        commitTuning(s);
+    };
+    auto linear = [](juce::Slider& s, const char* id, double low, double high, double step) {
+        s.setComponentID(id);
+        s.setSliderStyle(juce::Slider::LinearHorizontal);
+        s.setTextBoxStyle(juce::Slider::TextBoxRight, false, 48, 18);
+        s.setRange(low, high, step);
+    };
+    linear(octaves, "tuning-octaves", 1, 3, 1);
+    octaves.onValueChange = [this] {
+        auto s = processor.microtonalSettings();
+        s.octaves = int(octaves.getValue());
+        commitTuning(s);
+    };
+    // A continuous range keeps an exact saved base; the text box only rounds what it shows.
+    linear(baseHz, "tuning-base", 20, 1000, 0);
+    baseHz.setSkewFactorFromMidPoint(220);
+    baseHz.setNumDecimalPlacesToDisplay(1);
+    baseHz.onValueChange = [this] {
+        auto s = processor.microtonalSettings();
+        s.baseHz = baseHz.getValue();
+        commitTuning(s);
+    };
+    linear(divisions, "tuning-divisions", 2, 72, 1);
+    divisions.onValueChange = [this] {
+        auto s = processor.microtonalSettings();
+        const auto next = pitch::edo(int(divisions.getValue()));
+        if (s.tuning.rational || pitch::sameTuning(s.tuning, next))
+            return;
+        s.tuning = next;
+        s.paletteCount = 0;
+        commitTuning(s);
+    };
+    ratiosEntry.setComponentID("tuning-ratios");
+    ratiosEntry.setText("1/1 9/8 7/6 5/4 4/3 3/2 7/4", false);
+    ratiosEntry.onReturnKey = [this] { applyRatioText(); };
+    applyRatios.setComponentID("apply-tuning-ratios");
+    applyRatios.onClick = [this] { applyRatioText(); };
+    degreeEntry.setComponentID("degree-palette");
+    degreeEntry.onReturnKey = [this] { applyDegreeText(); };
+    applyDegrees.setComponentID("apply-degree-palette");
+    applyDegrees.onClick = [this] { applyDegreeText(); };
     addChildComponent(archiveNotice);
     addChildComponent(archiveSwap);
     addChildComponent(archiveDelete);
@@ -305,16 +389,12 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     composeTab.setTooltip("Develop a motif, compare ideas and build independent sections with MIDI context.");
     melodyTab.getProperties().set("segment", true);
     chordsTab.getProperties().set("segment", true);
-    // In another system the module's page holds both its melody and its chords.
-    melodyTab.onClick = [this] {
-        if (processor.isMicrotonalMode())
-            showMicrotonalComposer();
-        else
-            showMelodyComposer();
-    };
+    // Each system has a Melody page and a Chords page. The module of the System provides the
+    // Chords page: the 12-TET chord composer or the chords of the microtonal module.
+    melodyTab.onClick = [this] { showMelodyComposer(); };
     chordsTab.onClick = [this] {
-        if (processor.isMicrotonalMode())
-            showMicrotonalComposer();
+        if (processor.isTunedSystem())
+            showMicrotonalChords();
         else
             showChordComposer();
     };
@@ -549,8 +629,12 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
         else
             processor.generate(true);
     };
+    play.setComponentID("main-play");
     play.onClick = [this] {
-        if (processor.previewRequested() && !processor.isAuditioningChords())
+        // The duet of the Chords page plays on the microtonal player, also when it follows the DAW.
+        if (processor.isMicrotonalMode() && (processor.previewRequested() || processor.isPlaying()))
+            processor.stopMicrotonalAudition();
+        else if (processor.previewRequested() && !processor.isAuditioningChords())
             processor.setPreview(false);
         else
             processor.startAudition();
@@ -796,7 +880,11 @@ GeneticVSTComposerJUCEAudioProcessorEditor::GeneticVSTComposerJUCEAudioProcessor
     addAndMakeVisible(microInfo);
     addAndMakeVisible(openFullTuning);
     openFullTuning.setComponentID("open-full-tuning");
-    openFullTuning.onClick = [this] { showMicrotonalComposer(); };
+    openFullTuning.onClick = [this] {
+        processor.setTunedSystem(true);
+        refresh();
+        showWorkflowPage(5);
+    };
     microInfo.setFont(font(11));
     microInfo.setColour(juce::Label::textColourId, muted);
     for (int i = 0; i < 12; ++i) {
@@ -932,6 +1020,16 @@ void Editor::applyInterfaceLanguage() {
     text(monitor, "Internal sound");
     text(microEnabled, "Microtones");
     text(openFullTuning, "Compose in EDO or ratios");
+    text(copyMelody, "Copy into this tuning");
+    copyMelody.setTooltip(tr("Copy the selected phrase into the next free variation. Each pitch moves to the nearest allowed degree of this tuning. Timing, accents and locks carry over."));
+    text(applyRatios, "Apply");
+    text(applyDegrees, "Use degrees");
+    tuningButton.setTooltip(tr("Tuning of the next generation. Open the starting points, a custom EDO, exact ratios and the degree palette."));
+    octaves.setTooltip(tr("Pitch range of the next search, in octaves above the base pitch."));
+    baseHz.setTooltip(tr("Frequency of degree 0. Existing phrases keep their own base pitch."));
+    divisions.setTooltip(tr("Equal steps per octave of a custom EDO."));
+    shownTuningLanguage = -1;
+    shownTuningRevision = ~uint64_t{0};
     systemSelector.setTooltip(tr("Tuning system for the next generation. Existing phrases keep their own system."));
     text(quantiseSwitch, "Switch at loop");
     text(editNotes, "Edit notes");
@@ -1103,16 +1201,18 @@ void Editor::paint(juce::Graphics& g) {
     g.setColour(muted);
     g.drawText("M I D I   C O M P O S E R", 72, 45, 200, 16, juce::Justification::centredLeft);
     if (chordPage || microPage || compositionPage) {
-        if (microPage)
-            return;
         label(g, "Reverb", {592, h - 53, 48, 22});
         label(g, "BPM", {730, h - 53, 34, 22});
         label(g, "Level", {844, h - 53, 34, 22});
         return;
     }
     label(g, "COMPOSITION", {36, 105, 95, 18}, true);
-    label(g, "Root", {36, 131, 62, 16});
-    label(g, "Scale", {108, 131, 168, 16});
+    if (tunedPage) {
+        label(g, "Tuning", {36, 131, 230, 16});
+    } else {
+        label(g, "Root", {36, 131, 62, 16});
+        label(g, "Scale", {108, 131, 168, 16});
+    }
     if (selectedTrack == 0) {
         label(g, "Length", {36, 188, 74, 16});
         label(g, "Grid", {118, 188, 66, 16});
@@ -1134,7 +1234,8 @@ void Editor::paint(juce::Graphics& g) {
         value("Length in bars", inheritedBars, 36, 276, 96);
         value("Grid", inheritedGrid, 136, 276, 132);
     }
-    label(g, shownHarmony.isNotEmpty() ? "Using sequence from Chords" : "Harmony preset / or open Chords",
+    label(g, tunedPage ? juce::String("Melody and harmony rules")
+                       : shownHarmony.isNotEmpty() ? "Using sequence from Chords" : "Harmony preset / or open Chords",
           {36, 340, 230, 16});
     label(g, searchOpen ? "Generation settings" : "CHARACTER", {36, 408, 230, 16}, true);
     const juce::String names[]{"Density", "Rests", "Syncopation", "Pitch movement", "Tension", "Change amount",
@@ -1148,11 +1249,19 @@ void Editor::paint(juce::Graphics& g) {
         g.drawFittedText(tr(names[i]), 36 + (position % 3) * 79, 486 + (position / 3) * 76, 72, 16,
                          juce::Justification::centred, 1);
     }
+    if (consonance.isVisible()) {
+        g.setFont(font(10));
+        g.setColour(muted);
+        g.drawFittedText(tr("Consonance"), 115, 562, 72, 16, juce::Justification::centred, 1);
+    }
     if (searchOpen) {
         label(g, "Quality", {36, 444, 84, 22});
         label(g, "Population", {36, 516, 100, 24});
         label(g, "Generations", {36, 552, 100, 24});
         label(g, "Crossover", {36, 588, 100, 24});
+    } else if (tunedPage) {
+        label(g, "Octaves", {36, 658, 104, 16});
+        label(g, "Base pitch / Hz", {158, 658, 108, 16});
     } else if (selectedTrack != 1) {
         label(g, "Low note", {36, 658, 104, 16});
         label(g, "High note", {158, 658, 108, 16});
@@ -1187,7 +1296,10 @@ void Editor::paint(juce::Graphics& g) {
         label(g, "Pitches", {mainX + 24 + width, 595, width, 16});
         label(g, "Accents", {mainX + 36 + width * 2, 595, width, 16});
     }
-    if (workflowPage == 5) {
+    if (workflowPage == 5 && tunedPage) {
+        label(g, "Tuning", {mainX + 12, 602, 72, 28});
+        label(g, "Degrees", {mainX + 12, 638, 72, 28});
+    } else if (workflowPage == 5) {
         label(g, "Palette", {mainX + 12, 602, 72, 28});
         label(g, "Bend", {mainX + 622, 602, 40, 28});
     }
@@ -1343,6 +1455,21 @@ void Editor::resized() {
     bendRange.setBounds(x + 666, 603, mw - 678, 26);
     microInfo.setBounds(x + 12, 636, mw - 238, 31);
     openFullTuning.setBounds(x + mw - 214, 638, 202, 26);
+    tuningButton.setBounds(36, 151, 230, 30);
+    pitchRule.setBounds(36, 358, 230, 30);
+    consonance.setBounds(115, 502, 72, 60);
+    octaves.setBounds(32, 679, 116, 24);
+    baseHz.setBounds(154, 679, 116, 24);
+    copyMelody.setBounds(x + 136, bankY, 196, 28);
+    tuningPreset.setBounds(x + 88, 602, 220, 28);
+    divisions.setBounds(x + 316, 603, 180, 26);
+    ratiosEntry.setBounds(x + 316, 602, 240, 28);
+    applyRatios.setBounds(x + 562, 602, 74, 28);
+    palettePreset.setBounds(x + 88, 638, 220, 28);
+    degreeEntry.setBounds(x + 316, 638, 200, 28);
+    applyDegrees.setBounds(x + 522, 638, 110, 28);
+    if (tunedPage)
+        microOutput.setBounds(x + mw - 214, 602, 202, 28);
     customSearch.setBounds(36, 480, 230, 28);
     searchPopulation.setBounds(142, 514, 124, 28);
     searchGenerations.setBounds(142, 550, 124, 28);
@@ -1456,23 +1583,22 @@ void Editor::showChordComposer() {
     repaint();
 }
 void Editor::showMelodyComposer() {
+    // A duet started on the Chords page keeps playing; the main Play button stops it.
     compositionPage = false;
     microPage = false;
-    processor.setMicrotonalMode(false);
     chordPage = false;
     shownSlot = -1;
     updateMainPage();
     resized();
     repaint();
 }
-void Editor::showMicrotonalComposer() {
+void Editor::showMicrotonalChords() {
     processor.soloPhraseBass(false);
     compositionPage = false;
     chordPage = false;
     microPage = true;
-    processor.setMicrotonalMode(true);
     if (!microPanel) {
-        microPanel = std::make_unique<MicrotonalComposerPanel>(processor);
+        microPanel = std::make_unique<MicrotonalChordPanel>(processor);
         addChildComponent(*microPanel);
     }
     microPanel->refreshDisplay();
@@ -1482,17 +1608,12 @@ void Editor::showMicrotonalComposer() {
 }
 void Editor::chooseSystem() {
     const int id = systemSelector.getSelectedId();
-    if (id == 1) {
-        if (microPage)
-            showMelodyComposer();
-        return;
-    }
     if (id > 100) {
-        // The same change as choosing the EDO on the module's page: a palette of the old tuning goes.
+        // A palette belongs to its tuning, so a new EDO starts with every degree.
         const auto current = processor.microtonalTuning();
         const auto next = pitch::edo(id - 100);
         if (!pitch::sameTuning(current, next)) {
-            auto settings = processor.microtonalSnapshot().settings;
+            auto settings = processor.microtonalSettings();
             settings.tuning = next;
             settings.paletteCount = 0;
             if (auto result = processor.setMicrotonalSettings(settings); result.failed()) {
@@ -1502,19 +1623,46 @@ void Editor::chooseSystem() {
             }
         }
     }
-    showMicrotonalComposer();
+    if (id == 0)
+        return; // The shown name of a tuning outside the list.
+    const bool tuned = id != 1;
+    processor.setTunedSystem(tuned);
+    // The pages stay; the module of the new system provides them. Compose exists in 12-TET only.
+    if (chordPage || microPage) {
+        if (tuned)
+            showMicrotonalChords();
+        else
+            showChordComposer();
+    } else if (compositionPage && tuned) {
+        showMelodyComposer();
+    }
+    refresh();
+    // Other tunings: the starting points, a custom EDO and exact ratios.
+    if (id == 2 && !microPage)
+        showWorkflowPage(5);
+    updateSystemControls();
 }
 void Editor::updateSystemControls() {
-    int id = 1;
-    if (microPage) {
+    const bool tuned = processor.isTunedSystem();
+    if (tuned) {
         const auto tuning = processor.microtonalTuning();
-        id = !tuning.rational && systemSelector.indexOfItemId(100 + tuning.divisions) >= 0 ? 100 + tuning.divisions : 2;
+        const int id = tuning.rational ? 0 : 100 + tuning.divisions;
+        if (id != 0 && systemSelector.indexOfItemId(id) >= 0) {
+            if (systemSelector.getSelectedId() != id)
+                systemSelector.setSelectedId(id, juce::dontSendNotification);
+        } else {
+            composer::Clip shown;
+            shown.tuning = tuning;
+            const auto name = systemName(shown);
+            if (systemSelector.getText() != name)
+                systemSelector.setText(name, juce::dontSendNotification);
+        }
+    } else if (systemSelector.getSelectedId() != 1) {
+        systemSelector.setSelectedId(1, juce::dontSendNotification);
     }
-    if (systemSelector.getSelectedId() != id)
-        systemSelector.setSelectedId(id, juce::dontSendNotification);
-    composeTab.setEnabled(!microPage);
-    composeTab.setTooltip(tr(microPage ? "Available in 12-TET."
-                                       : "Develop a motif, compare ideas and build independent sections with MIDI context."));
+    composeTab.setEnabled(!tuned);
+    composeTab.setTooltip(tr(tuned ? "Available in 12-TET."
+                                   : "Develop a motif, compare ideas and build independent sections with MIDI context."));
     const bool archived = processor.hasArchivedBank();
     for (auto* part : std::initializer_list<juce::Component*>{&archiveNotice, &archiveSwap, &archiveDelete})
         part->setVisible(archived);
@@ -1548,11 +1696,7 @@ void Editor::updateMainPage() {
             dynamic_cast<juce::ResizableCornerComponent*>(child) != nullptr ||
             dynamic_cast<juce::ResizableBorderComponent*>(child) != nullptr)
             continue;
-        const bool sharedWithMicro = child == &melodyTab || child == &chordsTab || child == &systemSelector || child == &composeTab ||
-                                     child == &activity || child == &preset || child == &load || child == &save ||
-                                     child == &help || child == &panic || child == &motion ||
-                                     child == &interfaceLanguageButton || child == &interfaceSizeButton || child == &status;
-        child->setVisible(microPage ? sharedWithMicro : (global || (!chordPage && !microPage && !compositionPage)));
+        child->setVisible(global || (!chordPage && !microPage && !compositionPage));
     }
     if (chordPanel)
         chordPanel->setVisible(chordPage);
@@ -1563,11 +1707,11 @@ void Editor::updateMainPage() {
     composeTab.setColour(juce::TextButton::buttonColourId, compositionPage ? palette::teal : palette::surface);
     composeTab.setColour(juce::TextButton::textColourOffId, compositionPage ? palette::background : palette::muted);
     updateSystemControls();
-    const bool melodyPage = !chordPage && !compositionPage;
+    const bool melodyPage = !chordPage && !microPage && !compositionPage, chordsShown = chordPage || microPage;
     melodyTab.setColour(juce::TextButton::buttonColourId, melodyPage ? palette::teal : palette::surface);
     melodyTab.setColour(juce::TextButton::textColourOffId, melodyPage ? palette::background : palette::muted);
-    chordsTab.setColour(juce::TextButton::buttonColourId, chordPage ? palette::teal : palette::surface);
-    chordsTab.setColour(juce::TextButton::textColourOffId, chordPage ? palette::background : palette::muted);
+    chordsTab.setColour(juce::TextButton::buttonColourId, chordsShown ? palette::teal : palette::surface);
+    chordsTab.setColour(juce::TextButton::textColourOffId, chordsShown ? palette::background : palette::muted);
     if ((!chordPage && !microPage && !compositionPage)) {
         updateWorkflow();
         refresh();
@@ -1616,10 +1760,23 @@ void Editor::updateWorkflow() {
         "",
         "",
         "Compare takes, capture MIDI or change how phrases respond while playing."};
+    // Region shaping and the arrangement belong to 12-TET; they explain themselves for another tuning.
     if (workflowPage >= 0)
-        workflowInfo.setText(workflowPage == 5 ? microDescription() : tr(descriptions[workflowPage]),
+        workflowInfo.setText(workflowPage == 5 ? (tunedPage ? tuningDescription(processor.microtonalSettings())
+                                                            : microDescription())
+                             : !westernPhrase && workflowPage == 0
+                                 ? tr("Shaping a region works in 12-TET. Loop selection, range export and Keep "
+                                      "rhythm work in every tuning.")
+                             : !westernPhrase && workflowPage == 3
+                                 ? tr("Available in 12-TET. This phrase uses another tuning system.")
+                             : tunedPage && workflowPage == 7
+                                 ? tr("Compare takes or capture MIDI. Keys 48-59 choose variations; from key 60 each "
+                                      "key moves the phrase one step of its tuning, and capture reads key 60 + k as "
+                                      "degree k.")
+                                 : tr(descriptions[workflowPage]),
                              juce::dontSendNotification);
     updateSelectionControls();
+    updatePitchControls();
 }
 void Editor::updateCharacterControls() {
     const bool visible = !chordPage && !microPage && !compositionPage;
@@ -1637,6 +1794,7 @@ void Editor::updateCharacterControls() {
                                 ? "Macros combine several features.\nChange amount: Evolve only."
                                 : "Character: next generation.\nSwing / Gate: live."),
                           juce::dontSendNotification);
+    updatePitchControls();
 }
 void Editor::updateSelectionControls() {
     const bool scoped = roll.hasTimeSelection();
@@ -1654,6 +1812,175 @@ void Editor::updateSelectionControls() {
                              : tr("Scope: whole phrase"),
                        juce::dontSendNotification);
 }
+juce::String Editor::tuningDescription(const microtonal::Settings& s) const {
+    const char* rules[]{"Simple ratios favour intervals close to small whole-number frequency ratios.",
+                        "Scale steps favour neighbouring tones in melodies and alternate degrees in chords.",
+                        "Harmonic series favours intervals and chord tones near the overtones of a shared "
+                        "fundamental."};
+    return tr(rules[juce::jlimit(0, 2, int(s.grammar))]);
+}
+void Editor::syncTuningControls() {
+    shownTuningRevision = processor.microtonalRevision();
+    const auto s = processor.microtonalSettings();
+    if (shownTuningLanguage != processor.interfaceLanguageIndex()) {
+        shownTuningLanguage = processor.interfaceLanguageIndex();
+        tuningPreset.clear(juce::dontSendNotification);
+        tuningPreset.addSectionHeading(tr("Musical starting points"));
+        tuningPreset.addItem(tr("19-EDO / seven scale degrees"), 201);
+        tuningPreset.addItem(tr("31-EDO / harmonic series"), 202);
+        tuningPreset.addItem(tr("Just diatonic / scale steps"), 203);
+        tuningPreset.addItem(tr("4:5:6:7 / harmonic seventh"), 204);
+        tuningPreset.addSectionHeading(tr("Choose tuning"));
+        for (int edo : {7, 8, 9, 10, 12, 13, 17, 19, 22, 24, 31, 53})
+            tuningPreset.addItem(juce::String(edo) + "-EDO", edo);
+        tuningPreset.addItem(tr("Custom EDO"), 101);
+        tuningPreset.addItem(tr("Exact ratios"), 102);
+        pitchRule.clear(juce::dontSendNotification);
+        pitchRule.addItemList({tr("Simple ratios"), tr("Scale steps"), tr("Harmonic series")}, 1);
+        palettePreset.clear(juce::dontSendNotification);
+        palettePreset.addItem(tr("All degrees"), 1);
+        palettePreset.addItem(tr("5 degrees from fifths"), 5);
+        palettePreset.addItem(tr("7 degrees from fifths"), 7);
+        palettePreset.addItem(tr("Custom degrees"), 99);
+        palettePreset.setItemEnabled(99, false);
+        degreeEntry.setTextToShowWhenEmpty(tr("All degrees"), muted);
+        degreeEntry.setTooltip(tr("Octave-relative degree numbers, starting at 0. Example in 19-EDO: 0 3 6 8 11 14 17. "
+                                  "Empty uses the complete pitch space. Applies to the next search; locked notes "
+                                  "retain their pitches."));
+        ratiosEntry.setTooltip(tr("2-72 increasing fractions from 1/1 to below 2/1. The octave repeats automatically."));
+        consonance.setTooltip(tr("Reward proximity to simple frequency ratios. A harmonic-timbre heuristic, not a "
+                                 "universal measure of beauty."));
+    }
+    tunedRational = s.tuning.rational;
+    const bool listed = tuningPreset.indexOfItemId(s.tuning.divisions) >= 0;
+    tuningPreset.setSelectedId(s.tuning.rational ? 102 : listed ? s.tuning.divisions : 101,
+                               juce::dontSendNotification);
+    pitchRule.setSelectedId(int(s.grammar) + 1, juce::dontSendNotification);
+    int paletteId = s.paletteCount ? 99 : 1;
+    for (int tones : {5, 7}) {
+        auto generated = s;
+        std::string error;
+        const bool available = microtonal::setGeneratedPalette(generated, tones, error);
+        palettePreset.setItemEnabled(tones, available);
+        if (available && s.paletteCount == tones &&
+            std::equal(s.palette.begin(), s.palette.begin() + tones, generated.palette.begin()))
+            paletteId = tones;
+    }
+    palettePreset.setSelectedId(paletteId, juce::dontSendNotification);
+    if (!degreeEntry.hasKeyboardFocus(true))
+        degreeEntry.setText(juce::String(microtonal::degreePaletteText(s)), false);
+    if (s.tuning.rational && !ratiosEntry.hasKeyboardFocus(true))
+        ratiosEntry.setText(juce::String(microtonal::ratioText(s.tuning)), false);
+    divisions.setValue(s.tuning.divisions, juce::dontSendNotification);
+    octaves.setValue(s.octaves, juce::dontSendNotification);
+    baseHz.setValue(s.baseHz, juce::dontSendNotification);
+    consonance.setValue(s.consonance, juce::dontSendNotification);
+    composer::Clip shown;
+    shown.tuning = s.tuning;
+    tuningButton.setButtonText(systemName(shown) + (s.paletteCount ? "  /  " + juce::String(s.paletteCount) + " " +
+                                                                         tr("degrees")
+                                                                   : juce::String()));
+    pitchRule.setTooltip(tuningDescription(s));
+    if (workflowPage == 5)
+        workflowInfo.setText(tuningDescription(s), juce::dontSendNotification);
+    updatePitchControls();
+}
+void Editor::commitTuning(const microtonal::Settings& s) {
+    shownTuningRevision = ~uint64_t{0};
+    report(processor.setMicrotonalSettings(s));
+}
+void Editor::chooseTuningPreset() {
+    auto s = processor.microtonalSettings();
+    const int id = tuningPreset.getSelectedId();
+    std::string error;
+    // Leaving exact ratios keeps the last applied ratios for the way back, not an unfinished edit.
+    if (s.tuning.rational && id != 102)
+        ratiosEntry.setText(juce::String(microtonal::ratioText(s.tuning)), false);
+    if (id == 201 || id == 202) {
+        s.tuning = pitch::edo(id == 201 ? 19 : 31);
+        s.grammar = id == 201 ? microtonal::PitchGrammar::scaleSteps : microtonal::PitchGrammar::harmonicSeries;
+        s.paletteCount = 0;
+        if (id == 201)
+            microtonal::setGeneratedPalette(s, 7, error);
+    } else if (id == 203 || id == 204) {
+        if (!microtonal::parseRatios(id == 203 ? "1/1 9/8 5/4 4/3 3/2 5/3 15/8" : "1/1 5/4 3/2 7/4", s.tuning, error))
+            return;
+        s.paletteCount = 0;
+        s.grammar = id == 203 ? microtonal::PitchGrammar::scaleSteps : microtonal::PitchGrammar::harmonicSeries;
+    } else if (id == 102) {
+        if (s.tuning.rational)
+            return;
+        // Exact ratios start from the ratios last shown here.
+        if (!microtonal::parseRatios(ratiosEntry.getText().toStdString(), s.tuning, error)) {
+            processor.setStatus("Invalid ratios: start at 1/1; use increasing fractions below 2/1.");
+            syncTuningControls();
+            refresh();
+            return;
+        }
+        s.paletteCount = 0;
+    } else if (id == 101 || (id >= 2 && id <= 72)) {
+        const auto next = pitch::edo(id == 101 ? int(divisions.getValue()) : id);
+        if (pitch::sameTuning(s.tuning, next)) {
+            tunedRational = false;
+            updatePitchControls();
+            return;
+        }
+        s.tuning = next;
+        s.paletteCount = 0;
+    } else {
+        return;
+    }
+    commitTuning(s);
+}
+void Editor::applyRatioText() {
+    auto s = processor.microtonalSettings();
+    auto t = s.tuning;
+    std::string error;
+    if (!microtonal::parseRatios(ratiosEntry.getText().toStdString(), t, error)) {
+        processor.setStatus("Invalid ratios: start at 1/1; use increasing fractions below 2/1.");
+        refresh();
+        return;
+    }
+    if (!microtonal::sameTuning(s.tuning, t))
+        s.paletteCount = 0;
+    s.tuning = t;
+    commitTuning(s);
+}
+void Editor::applyDegreeText() {
+    auto s = processor.microtonalSettings();
+    std::string error;
+    if (!microtonal::setDegreePalette(s, degreeEntry.getText().toStdString(), error)) {
+        processor.setStatus("Use increasing degrees starting at 0, below the octave division. Empty means all degrees.");
+        refresh();
+        return;
+    }
+    commitTuning(s);
+}
+void Editor::updatePitchControls() {
+    const bool melody = !chordPage && !microPage && !compositionPage;
+    const bool western = melody && !tunedPage, tuned = melody && tunedPage;
+    for (auto* c : std::initializer_list<juce::Component*>{&root, &scale, &harmony, &microEnabled})
+        c->setVisible(western);
+    tuningButton.setVisible(tuned);
+    pitchRule.setVisible(tuned);
+    if (tunedPage)
+        for (auto* c : std::initializer_list<juce::Component*>{&knobs[4], &knobs[8], &low, &high, &buildFamily,
+                                                               &newRole, &familyBass})
+            c->setVisible(false);
+    consonance.setVisible(tuned && !searchOpen && !advancedCharacter);
+    octaves.setVisible(tuned && !searchOpen);
+    baseHz.setVisible(tuned && !searchOpen);
+    copyMelody.setVisible(tuned && selectedTrack == 0);
+    const bool tuningPage = melody && workflowPage == 5;
+    for (auto* c : std::initializer_list<juce::Component*>{&tuning, &bendRange, &microInfo, &openFullTuning})
+        c->setVisible(tuningPage && !tunedPage);
+    microOutput.setVisible(tuningPage);
+    for (auto* c : std::initializer_list<juce::Component*>{&tuningPreset, &palettePreset, &degreeEntry, &applyDegrees})
+        c->setVisible(tuningPage && tunedPage);
+    divisions.setVisible(tuningPage && tunedPage && !tunedRational);
+    ratiosEntry.setVisible(tuningPage && tunedPage && tunedRational);
+    applyRatios.setVisible(tuningPage && tunedPage && tunedRational);
+}
 juce::String Editor::microDescription() const {
     const bool enabled = processor.parameters.getRawParameterValue("microEnabled")->load() > 0.5f;
     return tr(enabled ? "Microtones ON: the next search may add passing notes. Set their palette and MIDI output below."
@@ -1662,6 +1989,17 @@ juce::String Editor::microDescription() const {
 void Editor::refresh() {
     if (shownLanguage != processor.interfaceLanguageIndex())
         applyInterfaceLanguage();
+    if (processor.isTunedSystem() != tunedPage) {
+        tunedPage = processor.isTunedSystem();
+        shownTuningRevision = ~uint64_t{0};
+        shownRevision = ~uint64_t{0};
+        updateWorkflow();
+        resized();
+        repaint();
+    }
+    if (tunedPage && (shownTuningRevision != processor.microtonalRevision() ||
+                      shownTuningLanguage != processor.interfaceLanguageIndex()))
+        syncTuningControls();
     const auto presetName = processor.bankPresetName();
     const auto presetText = presetName.isNotEmpty() ? presetName : tr("Bank presets...");
     if (preset.getButtonText() != presetText)
@@ -1794,13 +2132,17 @@ void Editor::refresh() {
         auto bank = processor.bankSnapshot();
         shownRiffKey = bank[slot].riffKey;
         newRole.setButtonText(tr(shownRiffKey == 7 ? "New answer" : "New version"));
-        newRole.setVisible(!chordPage && !microPage && !compositionPage && shownRiffKey > 0 && selectedTrack == 0);
-        familyBass.setVisible(workflowPage == 7 && !chordPage && !microPage && !compositionPage && shownRiffKey >= 0);
+        newRole.setVisible(!chordPage && !microPage && !compositionPage && !tunedPage && shownRiffKey > 0 && selectedTrack == 0);
+        familyBass.setVisible(workflowPage == 7 && !chordPage && !microPage && !compositionPage && !tunedPage && shownRiffKey >= 0);
         for (int i = 0; i < 12; ++i)
             variants[i]->setClip(bank[i], i == slot, microtonal);
         const auto melody = processor.displayedClip();
         const auto layers = processor.phraseLayers();
         melodyHasNotes = melody.count > 0;
+        if (westernPhrase != melody.standardTuning()) {
+            westernPhrase = melody.standardTuning();
+            updateWorkflow();
+        }
         bassFamily = melody.riffKey >= 0;
         legacyBassMode = melody.bassMode(familyMode);
         generatedBass = layers.clips[0].count > 0;
@@ -1886,7 +2228,10 @@ void Editor::refresh() {
         resized();
         repaint();
     }
-    const bool hasChords = processor.chordClipSnapshot().count > 0;
+    // With chords plays the chords of the page's system: 12-TET chords on the main player, and
+    // chords in another tuning as a duet with a phrase of that tuning.
+    const auto chordsNow = processor.chordClipSnapshot();
+    const bool hasChords = chordsNow.count > 0 && chordsNow.standardTuning() != tunedPage;
     const bool showChordLayer = hasChords && !chordPage && !microPage && !compositionPage;
     if (withChords.isVisible() != showChordLayer) {
         withChords.setVisible(showChordLayer);
@@ -1900,7 +2245,8 @@ void Editor::refresh() {
         processor.setStatus("Chord MIDI stays off while MPE uses channels 2-16.");
     }
     withChords.setTooltip(
-        hasChords ? "Play melody and chords together through separate internal sound layers. Enable Chord MIDI "
+        tunedPage ? "Play a phrase in this tuning together with the chords of the same tuning."
+        : hasChords ? "Play melody and chords together through separate internal sound layers. Enable Chord MIDI "
                     "to also send the chords on channel 16."
                   : "Create chords in the Chords tab first, then enable this to hear both parts together.");
     chordMidi.setTooltip(output == 2 ? "MPE uses channels 2-16 for the melody, so chord MIDI on channel 16 stays off."
@@ -1912,13 +2258,16 @@ void Editor::refresh() {
     discardDraft.setVisible(draft && (!chordPage && !microPage && !compositionPage));
     phraseInfo.setVisible(!draft && (!chordPage && !microPage && !compositionPage));
     for (auto* action : {&simplify, &movement, &answer, &resolve})
-        action->setEnabled(!draft && !processor.isGenerating());
-    previewAdjustment.setEnabled(!draft && !processor.isGenerating());
+        action->setEnabled(!draft && !processor.isGenerating() && westernPhrase);
+    previewAdjustment.setEnabled(!draft && !processor.isGenerating() && westernPhrase);
+    phraseAdjustment.setEnabled(westernPhrase);
+    arrange.setEnabled(westernPhrase);
+    arrangementForm.setEnabled(westernPhrase);
     updateCharacterControls();
     applyGroove.setEnabled(!draft && processor.hasGrooveReference() && !processor.isGenerating());
     adaptMelody.setEnabled(!processor.isGenerating() && processor.canAdaptMelodyToChords());
     adaptMelody.setButtonText(tr(roll.hasTimeSelection() ? "Adapt range" : "Adapt melody"));
-    microOutput.setEnabled(microtonal);
+    microOutput.setEnabled(microtonal || tunedPage);
     tuning.setEnabled(microtonal);
     bendRange.setEnabled(output == 1);
 
@@ -1942,6 +2291,8 @@ void Editor::refresh() {
                                  : "Capture the selected variation as a groove reference.");
     undo.setEnabled(processor.canUndo() && !draft);
     redo.setEnabled(processor.canRedo() && !draft);
+    copyMelody.setEnabled(!draft && !processor.isGenerating());
+    updatePitchControls();
 }
 void Editor::updateBassMenu() {
     bassMenuFamily = bassFamily;
@@ -1995,7 +2346,9 @@ void Editor::updateLayerControls() {
     bassStyle.setSelectedId(legacyBassMode + 1, juce::dontSendNotification);
     addLayer.setTextWhenNothingSelected(tr(busy ? "Generating part..." : "+ Add part..."));
     addLayer.setVisible(busy || !(generatedBass && tracksPresent[2] && tracksPresent[3]));
-    addLayer.setEnabled(editable);
+    addLayer.setEnabled(editable && westernPhrase);
+    addLayer.setTooltip(tr(westernPhrase ? "Generate a part to fit the other tracks in this variation."
+                                         : "Available in 12-TET. This phrase uses another tuning system."));
     addLayer.setItemEnabled(1, !generatedBass);
     addLayer.setItemEnabled(2, !tracksPresent[2]);
     addLayer.setItemEnabled(3, !tracksPresent[3]);
@@ -2108,16 +2461,17 @@ void Editor::timerCallback() {
 void Editor::refreshDisplay() {
     const auto hostTempo = processor.reportedHostTempo();
     const bool clockFromHost = follow.getToggleState() && hostTempo > 0;
-    hostTempoReadout.setVisible(!microPage && clockFromHost);
-    tempo.setVisible(!microPage && !clockFromHost);
+    hostTempoReadout.setVisible(clockFromHost);
+    tempo.setVisible(!clockFromHost);
     if (clockFromHost)
         hostTempoReadout.setText(juce::String(hostTempo, 2), juce::dontSendNotification);
-    if (processor.isMicrotonalMode() != microPage) {
-        if (processor.isMicrotonalMode())
-            showMicrotonalComposer();
-        else
-            showMelodyComposer();
-    }
+    // A preset, Undo or the host can change the System. The Chords page follows it.
+    if (microPage && !processor.isTunedSystem())
+        showChordComposer();
+    else if (chordPage && processor.isTunedSystem())
+        showMicrotonalChords();
+    else if (compositionPage && processor.isTunedSystem())
+        showMelodyComposer();
     updateSystemControls();
     if (compositionPage) {
         if (shownLanguage != processor.interfaceLanguageIndex())
@@ -2152,12 +2506,13 @@ void Editor::refreshDisplay() {
                                 : tr("Generate melody bank"));
     buildFamily.setEnabled(selectedTrack == 0 && !busy && !processor.hasDraft() && !processor.isGeneratingLayer());
     newRole.setEnabled(selectedTrack == 0 && !busy && !processor.hasDraft() && !processor.isGeneratingLayer());
-    newRole.setVisible(!chordPage && !microPage && !compositionPage && shownRiffKey > 0 && selectedTrack == 0);
-    familyBass.setVisible(workflowPage == 7 && !chordPage && !microPage && !compositionPage && shownRiffKey >= 0);
+    newRole.setVisible(!chordPage && !microPage && !compositionPage && !tunedPage && shownRiffKey > 0 && selectedTrack == 0);
+    familyBass.setVisible(workflowPage == 7 && !chordPage && !microPage && !compositionPage && !tunedPage && shownRiffKey >= 0);
     evolve.setEnabled(selectedTrack == 0 && !busy && !processor.hasDraft() && !processor.isGeneratingLayer());
     updateSelectionControls();
     generate.setEnabled(busy || (selectedTrack == 0 && !processor.hasDraft() && !processor.isGeneratingLayer()));
-    const bool melodyPreview = processor.previewRequested() && !processor.isAuditioningChords();
+    const bool melodyPreview = (processor.previewRequested() && !processor.isAuditioningChords()) ||
+                               (processor.isMicrotonalMode() && processor.isPlaying());
     play.setPlaying(melodyPreview);
     play.setButtonText(tr(melodyPreview ? "Stop" : "Play"));
     roll.setInterfaceLanguage(processor.interfaceLanguageIndex());
@@ -2165,9 +2520,15 @@ void Editor::refreshDisplay() {
                           tr(processor.isPlaying() ? "PLAYING" : "READY"),
                       juce::dontSendNotification);
     const bool hearingComposition = processor.isCompositionPlaying();
-    const bool hearingChords = !hearingComposition && processor.audibleChords();
-    const int audible = processor.audibleIndex(),
-              queued = hearingComposition || hearingChords ? -1 : processor.queuedIndex();
+    // The duet of the Chords page plays on the microtonal player, with its own sounding phrase.
+    const bool duetPlayer = processor.isMicrotonalMode();
+    const bool hearingChords = !hearingComposition &&
+                               (duetPlayer ? processor.isPlaying() && processor.microtonalPlaybackSource() == 1
+                                           : processor.audibleChords());
+    const int audible = duetPlayer ? processor.audibleMicrotonalVariation() : processor.audibleIndex(),
+              queued = hearingComposition || hearingChords ? -1
+                       : duetPlayer                        ? processor.queuedMicrotonalVariation()
+                                                           : processor.queuedIndex();
     const bool hearingA = processor.audibleComparison();
     const bool pendingCompare = !hearingComposition && !hearingChords && processor.isComparing() != hearingA;
     juce::String audibleText =
@@ -2215,16 +2576,11 @@ bool Editor::keyPressed(const juce::KeyPress& k) {
         if (focused == this)
             break;
     }
-    if (!chordPage && !compositionPage && !k.getModifiers().isAnyModifierKeyDown()) {
+    if (!chordPage && !microPage && !compositionPage && !k.getModifiers().isAnyModifierKeyDown()) {
         // The number row follows the twelve variation cards from left to right.
         const int slot = juce::String("1234567890-=").indexOfChar(k.getKeyCode());
         if (slot >= 0) {
-            if (microPage) {
-                if (!microPanel->selectVariation(slot))
-                    return false;
-            } else {
-                processor.selectClip(slot);
-            }
+            processor.selectClip(slot);
             refreshDisplay();
             return true;
         }
@@ -2308,11 +2664,8 @@ void Editor::filesDropped(const juce::StringArray& files, int, int) {
     refresh();
 }
 void Editor::bankLoaded() {
-    // Restoring a preset may switch workspaces; immediately show the restored one.
-    if (processor.isMicrotonalMode())
-        showMicrotonalComposer();
-    else
-        showMelodyComposer();
+    // A preset may change the System; the Melody page shows the restored one.
+    showMelodyComposer();
     roll.selectAllTime();
     refresh();
 }

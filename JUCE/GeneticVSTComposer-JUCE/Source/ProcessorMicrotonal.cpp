@@ -88,13 +88,104 @@ microtonal::Clip Processor::microChordsLocked() const {
     // Chords in 12-TET belong to the Western chord sequence and are not this module's material.
     return chordClip.standardTuning() ? microtonal::Clip() : microtonal::Clip(chordClip);
 }
+// D5: character, rhythm, timing, search budget and transport are the shared, automatable
+// parameters. The module keeps its pitch settings (tuning, base, octaves, palette, rule and
+// consonance), the MIDI pad switch and a custom length in beats (bars == 0).
+microtonal::Settings Processor::microSettingsLocked() const {
+    auto s = microModule.settings;
+    s.density = param("density");
+    s.diversity = param("diversity");
+    s.motion = param("melodicMotion");
+    s.mutation = param("mutation");
+    s.dynamics = param("dynamics");
+    s.syncopation = param("syncopation");
+    s.space = param("space");
+    s.arousal = param("arousal");
+    s.weirdness = param("weirdness");
+    s.swing = param("swing");
+    s.gate = param("gate");
+    s.humanize = param("humanize");
+    s.crossover = param("crossover");
+    s.phraseType = juce::jlimit(0, 2, int(param("phraseType")));
+    s.mode = juce::jlimit(0, 2, int(param("mode")));
+    s.lockRhythm = param("lockRhythm") > 0.5f;
+    s.tempo = param("tempo");
+    s.followHost = param("follow") > 0.5f;
+    s.monitor = param("monitor") > 0.5f;
+    s.hostMeter = param("hostMeter") > 0.5f;
+    s.evolveEachLoop = param("evolveEachLoop") > 0.5f;
+    s.mpe = param("microOutput") > 0.5f;
+    s.division = 8 << juce::jlimit(0, 2, int(param("grid")));
+    const auto meter = timeSignature();
+    s.numerator = meter.numerator;
+    s.denominator = meter.denominator;
+    s.groups = groups;
+    s.groupCount = groupCount;
+    s.groupUnit = groupUnit > 0 ? groupUnit : meter.denominator;
+    int sum = 0;
+    for (int i = 0; i < s.groupCount; ++i)
+        sum += s.groups[size_t(i)];
+    if (s.groupCount > 0 && sum * s.denominator != s.numerator * s.groupUnit) {
+        s.groupCount = 0;
+        s.groupUnit = s.denominator;
+    }
+    if (s.bars != 0)
+        s.bars = phraseBarCount();
+    const auto budget = configuredSearchBudget();
+    s.population = budget.population;
+    s.generations = budget.generations;
+    return s;
+}
+void Processor::writeSharedSettings(const microtonal::Settings& s, const microtonal::Settings& current) {
+    auto number = [this](const char* id, double next, double now) {
+        if (next != now)
+            setParameter(id, float(next));
+    };
+    auto flag = [this](const char* id, bool next, bool now) {
+        if (next != now)
+            setParameter(id, next ? 1.0f : 0.0f);
+    };
+    number("density", s.density, current.density);
+    number("diversity", s.diversity, current.diversity);
+    number("melodicMotion", s.motion, current.motion);
+    number("mutation", s.mutation, current.mutation);
+    number("dynamics", s.dynamics, current.dynamics);
+    number("syncopation", s.syncopation, current.syncopation);
+    number("space", std::min(s.space, 0.85), current.space);
+    number("arousal", s.arousal, current.arousal);
+    number("weirdness", s.weirdness, current.weirdness);
+    number("swing", s.swing, current.swing);
+    number("gate", s.gate, current.gate);
+    number("humanize", s.humanize, current.humanize);
+    number("crossover", s.crossover, current.crossover);
+    number("phraseType", s.phraseType, current.phraseType);
+    number("mode", s.mode, current.mode);
+    number("tempo", std::clamp(s.tempo, 40.0, 240.0), current.tempo);
+    flag("lockRhythm", s.lockRhythm, current.lockRhythm);
+    flag("follow", s.followHost, current.followHost);
+    flag("monitor", s.monitor, current.monitor);
+    flag("hostMeter", s.hostMeter, current.hostMeter);
+    flag("evolveEachLoop", s.evolveEachLoop, current.evolveEachLoop);
+    flag("microOutput", s.mpe, current.mpe);
+    if (s.division != current.division)
+        setParameter("grid", s.division == 32 ? 2.0f : s.division == 16 ? 1.0f : 0.0f);
+    if (s.numerator != current.numerator || s.denominator != current.denominator)
+        setTimeSignature(juce::String(s.numerator) + "/" + juce::String(s.denominator));
+    if (s.population != current.population || s.generations != current.generations) {
+        setParameter("customSearch", 1.0f);
+        setParameter("searchPopulation", float(std::clamp(s.population, 16, 512)));
+        setParameter("searchGenerations", float(s.generations));
+    }
+    if (s.bars != 0 && s.bars != current.bars)
+        setPhraseBarParameters(s.bars);
+}
 void Processor::refreshMicrotonalScoresLocked() {
-    microModule.stats.best = evaluateMelody(microMelodyLocked(), microChordsLocked(), microModule.settings);
+    microModule.stats.best = evaluateMelody(microMelodyLocked(), microChordsLocked(), microSettingsLocked());
 }
 Processor::MicrotonalWorkspace Processor::microtonalSnapshot() const {
     std::lock_guard<std::mutex> lock(documentMutex);
     MicrotonalWorkspace copy;
-    copy.settings = microModule.settings;
+    copy.settings = microSettingsLocked();
     copy.chordSettings = microModule.chordSettings;
     copy.stats = microModule.stats;
     copy.chordStats = microModule.chordStats;
@@ -208,8 +299,8 @@ void Processor::publishMicrotonalLocked(bool searchInputsChanged, bool padClipsC
         pendingMicroPads.swap(pads);
         newMicroPads = true;
     }
-    microMpeOutput.store(microModule.settings.mpe);
-    pendingMicro.settings = microModule.settings;
+    pendingMicro.settings = microSettingsLocked();
+    publishedMicroTiming = {param("swing"), param("gate"), param("humanize")};
     pendingMicro.clip = clip;
     pendingMicro.source = microPlaybackSource;
     pendingMicro.slot = microPlaybackSource == 1 ? -1 : selected.load();
@@ -223,7 +314,7 @@ microtonal::Clip Processor::microtonalPlaybackClipLocked(int source, const micro
         return microChordsLocked();
     const auto melody = variation ? *variation : microMelodyLocked();
     if (source == 2)
-        return performedPair(melody, microChordsLocked(), microModule.settings, error);
+        return performedPair(melody, microChordsLocked(), microSettingsLocked(), error);
     return melody;
 }
 juce::Result Processor::microtonalPairAvailability() const {
@@ -309,49 +400,76 @@ juce::Result Processor::revoiceMicrotonalChords() {
     cancelled.store(true);
     std::lock_guard<std::mutex> lock(documentMutex);
     applyMicroPadSelectionLocked();
-    const auto result = microtonal::revoiceChords(microChordsLocked(), microModule.settings,
-                                                  microModule.chordSettings);
+    const auto settings = microSettingsLocked();
+    const auto result = microtonal::revoiceChords(microChordsLocked(), settings, microModule.chordSettings);
     if (result.count == 0)
         return juce::Result::fail("Generate chords first, or choose a wider register.");
     pushHistoryLocked();
     chordClip = result;
     customHarmony = {};
     customHarmonyEnabled.store(false);
-    microModule.chordStats.best = microtonal::evaluateChords(result, microModule.settings, microModule.chordSettings);
+    microModule.chordStats.best = microtonal::evaluateChords(result, settings, microModule.chordSettings);
     publishLocked();
     return juce::Result::ok();
 }
 juce::Result Processor::setMicrotonalSettings(const microtonal::Settings& s) {
-    std::lock_guard<std::mutex> lock(documentMutex);
-    return setMicrotonalSettingsLocked(s);
-}
-juce::Result Processor::setMicrotonalSettingsLocked(const microtonal::Settings& s) {
     if (!microtonal::valid(s))
         return juce::Result::fail("Invalid microtonal settings.");
-    // A new pitch space applies to the next search; the existing clip retains its exact tuning.
-    applyMicroPadSelectionLocked();
-    const auto& old = microModule.settings;
-    const bool pairTimingChanged = microPlaybackSource == 2 &&
-        (s.swing != old.swing || s.gate != old.gate || s.humanize != old.humanize);
-    if (pairTimingChanged && isMicrotonalMode() && (previewRequested() || (isPlaying() && !panicRequested.load()))) {
-        std::string error;
-        if (performedPair(microMelodyLocked(), microChordsLocked(), s, &error).count == 0) {
-            const juce::String reason(error);
-            assignStatusLocked(reason);
-            return juce::Result::fail(reason);
+    microtonal::Settings before;
+    {
+        std::lock_guard<std::mutex> lock(documentMutex);
+        applyMicroPadSelectionLocked();
+        before = microSettingsLocked();
+        const bool pairTimingChanged = microPlaybackSource == 2 &&
+            (s.swing != before.swing || s.gate != before.gate || s.humanize != before.humanize);
+        if (pairTimingChanged && isMicrotonalMode() &&
+            (previewRequested() || (isPlaying() && !panicRequested.load()))) {
+            std::string error;
+            if (performedPair(microMelodyLocked(), microChordsLocked(), s, &error).count == 0) {
+                const juce::String reason(error);
+                assignStatusLocked(reason);
+                return juce::Result::fail(reason);
+            }
         }
     }
-    const bool searchInputsChanged = !sameSearchSettings(s, old);
+    // Parameters notify the host and the editor, so they change without the document lock held.
+    writeSharedSettings(s, before);
+    std::lock_guard<std::mutex> lock(documentMutex);
+    return setMicrotonalSettingsLocked(s, before);
+}
+juce::Result Processor::setMicrotonalSettingsLocked(const microtonal::Settings& s,
+                                                    const microtonal::Settings& before) {
+    // A new pitch space applies to the next search; the existing clip retains its exact tuning.
+    auto stored = s;
+    constexpr int menuBars[]{1, 2, 3, 4, 6, 8, 12, 16};
+    if (s.bars != 0 && std::find(std::begin(menuBars), std::end(menuBars), s.bars) == std::end(menuBars)) {
+        // The shared length menu has no such bar count, so the module keeps it as beats.
+        stored.bars = 0;
+        stored.beats = microtonal::phraseLength(s);
+    }
+    microModule.settings = stored;
+    groups = s.groups;
+    groupCount = s.groupCount;
+    groupUnit = s.groupUnit;
+    const auto now = microSettingsLocked();
+    const bool searchInputsChanged = !sameSearchSettings(now, before);
     if (searchInputsChanged && microSearchActive.load())
         cancelled.store(true);
-    const bool padClipsChanged = s.midiPads != old.midiPads || pairTimingChanged;
-    microModule.settings = s;
+    const bool timingChanged =
+        now.swing != before.swing || now.gate != before.gate || now.humanize != before.humanize;
+    const bool padClipsChanged = now.midiPads != before.midiPads || (microPlaybackSource == 2 && timingChanged);
     refreshMicrotonalScoresLocked();
     publishMicrotonalLocked(searchInputsChanged, padClipsChanged);
     return juce::Result::ok();
 }
+void Processor::setTunedSystem(bool tuned) {
+    tunedSystem.store(tuned);
+    if (!tuned)
+        setMicrotonalMode(false);
+}
 void Processor::setMicrotonalMode(bool enabled) {
     if (enabled) {
+        tunedSystem.store(true);
         compositionSourceSelected.store(false);
         compositionRequested.store(false);
     }
@@ -477,15 +595,16 @@ void Processor::commitMicrotonalSearchLocked(const SearchJob& job, const microto
                                                                            : int(firstEditable - bank.begin());
     if (pairedAction || playingPair) {
         // The performer may have changed selection, pins, or gate while this job ran.
+        const auto live = microSettingsLocked();
         std::string error;
         if ((!writesMelody || bank[size_t(destination)].favourite) &&
-            performedPair(microMelodyLocked(destination), chords, microModule.settings, &error).count == 0) {
+            performedPair(microMelodyLocked(destination), chords, live, &error).count == 0) {
             assignStatusLocked(juce::String(error));
             return;
         }
         if (writesMelody) {
             melodies.erase(std::remove_if(melodies.begin(), melodies.end(), [&](const auto& c) {
-                return performedPair(c, chords, microModule.settings, &error).count == 0;
+                return performedPair(c, chords, live, &error).count == 0;
             }), melodies.end());
             if (melodies.empty()) {
                 assignStatusLocked(juce::String(error));
@@ -501,19 +620,18 @@ void Processor::commitMicrotonalSearchLocked(const SearchJob& job, const microto
         customHarmonyEnabled.store(false);
     }
     if (pairedAction) {
+        // The pitch settings follow the chords. So does the length: the shared length when the
+        // chords fill it, otherwise the module's own length in beats.
         auto& active = microModule.settings;
         active.tuning = settings.tuning;
         active.baseHz = settings.baseHz;
         active.palette = settings.palette;
         active.paletteCount = settings.paletteCount;
-        active.bars = settings.bars;
+        const auto meter = timeSignature();
+        const bool sharedLength = settings.bars != 0 && settings.bars == phraseBarCount() &&
+                                  settings.numerator == meter.numerator && settings.denominator == meter.denominator;
+        active.bars = sharedLength ? settings.bars : 0;
         active.beats = settings.beats;
-        active.numerator = settings.numerator;
-        active.denominator = settings.denominator;
-        active.groups = settings.groups;
-        active.groupCount = settings.groupCount;
-        active.groupUnit = settings.groupUnit;
-        active.mode = settings.mode;
     }
     if (writesMelody) {
         // New melodies replace whole phrases, so their 12-TET phrase layers go with them.
@@ -632,7 +750,17 @@ void Processor::processMicrotonalBlock(juce::AudioBuffer<float>& audio, juce::Mi
         audioMicrotonalMode = true;
         clearVisualState();
     }
-    const auto& s = audioMicro.settings;
+    // Timing and transport are shared parameters (D5): automation reaches this player at once.
+    auto& s = audioMicro.settings;
+    s.followHost = cached.follow->load() > 0.5f;
+    s.hostMeter = cached.hostMeter->load() > 0.5f;
+    s.tempo = cached.tempo->load();
+    s.monitor = cached.monitor->load() > 0.5f;
+    s.evolveEachLoop = cached.evolveEachLoop->load() > 0.5f;
+    s.mpe = cached.microOutput->load() > 0.5f;
+    s.swing = cached.swing->load();
+    s.gate = cached.gate->load();
+    s.humanize = cached.humanize->load();
     const auto& clip = soundingMicroClip;
     const bool follow = s.followHost && host.available;
     const bool hostPlaying = follow && host.playing, hasPpq = host.hasPpq;
@@ -812,7 +940,7 @@ juce::Result Processor::exportMicrotonalMidi(const juce::File& file, int source)
     MicroPlaybackSnapshot workspace;
     {
         std::lock_guard<std::mutex> lock(documentMutex);
-        workspace.settings = microModule.settings;
+        workspace.settings = microSettingsLocked();
         std::string error;
         const auto melody = microMelodyLocked(requestedMicroSlot());
         workspace.clip = microtonalPlaybackClipLocked(source, &melody, &error);
@@ -888,8 +1016,8 @@ juce::Result Processor::exportMicrotonalMidi(const juce::File& file, int source)
 juce::ValueTree Processor::microtonalStateLocked() const {
     // Version 3 holds the module's settings only. Its phrases and chords live in the one bank.
     const auto& s = microModule.settings;
-    juce::ValueTree root("MicrotonalWorkspace", {{"version", 3}, {"active", microtonalMode.load()}});
-    if (s.followHost && microPlaybackSource.load() != 0)
+    juce::ValueTree root("MicrotonalWorkspace", {{"version", 3}, {"active", tunedSystem.load()}});
+    if (param("follow") > 0.5f && microPlaybackSource.load() != 0)
         root.setProperty("playbackSource", microPlaybackSource.load(), nullptr);
     juce::ValueTree settings("Settings", {{"baseHz", s.baseHz},
                                           {"beats", s.beats},

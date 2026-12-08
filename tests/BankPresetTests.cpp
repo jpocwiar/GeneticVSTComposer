@@ -126,7 +126,7 @@ void runBankPresetTests(const juce::File& screenshots) {
     check(session->bankPresetName() == "Another bank", "DAW restore lost preset identity");
 
     p->setInterfaceLanguage(1);
-    p->setMicrotonalMode(false);
+    p->setTunedSystem(false);
     auto editor = std::make_unique<GeneticVSTComposerJUCEAudioProcessorEditor>(*p, library);
     editor->setVisible(true);
     juce::Button* save = nullptr;
@@ -148,11 +148,12 @@ void runBankPresetTests(const juce::File& screenshots) {
         check(selector->isVisible() && save->isVisible(), "preset controls hidden in Compose");
         snapshot(*editor, screenshots, compact ? "presets-compose-pl-compact.png" : "presets-compose-pl.png");
     }
-    editor->showMicrotonalComposer();
-    check(selector->isVisible() && save->isVisible(), "preset controls hidden in microtonal workspace");
+    p->setTunedSystem(true);
+    editor->showMicrotonalChords();
+    check(selector->isVisible() && save->isVisible(), "preset controls hidden in Chords of another tuning");
     // File import must display the workspace stored in the preset immediately.
     editor->filesDropped({saved.getFullPathName()}, 0, 0);
-    check(p->isMicrotonalMode(), "file import changed the restored workspace");
+    check(p->isTunedSystem(), "file import changed the restored tuning system");
     save->onClick();
     auto clickFormButton = [&](juce::Button* button) {
         const auto centre = button->getLocalBounds().getCentre();

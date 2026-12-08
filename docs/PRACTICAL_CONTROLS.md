@@ -10,11 +10,11 @@ These edits are deterministic and start from the committed source, so another pr
 
 In Compose sections, Energy now changes note activity and accent strength on the next development; 50% is neutral. Contrast controls pitch departure from the source and introduces rhythmic departure above 50%. Zero Contrast with neutral Energy preserves the source before any explicit harmony adaptation. A captured opening motif and exact locks are protected, and Keep rhythm retains starts/durations while Energy can still change velocity. Sections use these controls directly rather than forwarding unused genetic-search settings to a fixed transformation.
 
-The Microtonal Character view uses the same density/rests/syncopation/movement layout, with Simple ratios in place of tonal Tension. Rhythmic variety and energy/surprise macros live in More. Its Degree palette accepts increasing octave-relative indices starting at 0, for example `0 3 6 8 11 14 17` in 19-EDO. Empty uses the entire tuning. It constrains the next melody and chord search; locked pitches remain exact even outside the palette. The indices refer to the selected EDO or ratio tuning, and do not retune existing clips. A smaller pitch space clears a palette that no longer fits. The palette is stored with the microtonal settings in DAW/bank state; older states default to all degrees.
+In another tuning, Melody uses the same Character knobs; Consonance (the Simple ratios weight) takes the place of tonal Tension, and Rhythmic variety and the energy/surprise macros stay under More controls. The Degree palette under Tuning / MIDI accepts increasing octave-relative indices starting at 0, for example `0 3 6 8 11 14 17` in 19-EDO. Empty uses the entire tuning. It constrains the next melody and chord search; locked pitches remain exact even outside the palette. The indices refer to the selected EDO or ratio tuning, and do not retune existing clips. A smaller pitch space clears a palette that no longer fits. The palette is stored with the microtonal settings in DAW/bank state; older states default to all degrees.
 
 Microtonal alternatives preserve the evaluated winner in slot 1, retain a bounded archive of distinct evaluated candidates during search and select alternatives by relative contour, rhythm and score. Similar transpositions are treated as the same contour. Diversity is bounded by what the search actually found; constrained or tiny searches can still return similar phrases.
 
-![Microtonal controls and selected 19-EDO degrees](../images/ui-microtonal-controls.png)
+![Melody in 19-EDO with seven selected degrees (Polish interface)](../images/ui-microtonal-controls.png)
 
 ## Validation
 

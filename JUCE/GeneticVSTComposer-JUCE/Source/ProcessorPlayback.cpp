@@ -667,7 +667,7 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
                                : requestedDraft  ? audioDraft
                                                  : audioBank[slot];
         // Another tuning needs bends: one channel for a melody, MPE for chords or when chosen.
-        const int requestedOutput = !upcoming.standardTuning() ? (upcoming.polyphonic || microMpeOutput.load() ? 2 : 1)
+        const int requestedOutput = !upcoming.standardTuning() ? (upcoming.polyphonic || cached.microOutput->load() > 0.5f ? 2 : 1)
                                     : requestedChords          ? 0
                                                                : melodyOutput;
         if (requestedOutput != outputMode) {

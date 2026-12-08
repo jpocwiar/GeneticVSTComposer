@@ -298,7 +298,7 @@ void runUsabilityTests() {
             check(phrase->getY() - grouping->getBottom() >= 16,
                   "phrase controls leave no room for their label below grouping");
             for (const auto page : {&Editor::showMelodyComposer, &Editor::showChordComposer,
-                                    &Editor::showCompositionWorkspace, &Editor::showMicrotonalComposer}) {
+                                    &Editor::showCompositionWorkspace, &Editor::showMicrotonalChords}) {
                 ((*editor).*page)();
                 check(zoom->isVisible() && zoom->getBottom() <= 71 &&
                           editor->getLocalBounds().contains(editor->getLocalArea(zoom, zoom->getLocalBounds())),
@@ -669,9 +669,14 @@ void renderMusicalControlPreviews(const juce::File& directory) {
     for (int i = 0; i < c.count; ++i)
         c.notes[size_t(i)] = {double(i), .75, s.palette[size_t(i % 7)] + (i / 7 % 2) * 19, 90, false};
     p->setMicrotonalClip(c);
-    editor->showMicrotonalComposer();
+    p->setTunedSystem(true);
+    editor->showMelodyComposer();
+    snapshot("controls-tuned-pl.png", 1180, 900);
+    snapshot("controls-tuned-pl-compact.png", 870, 630);
+    editor->showMicrotonalChords();
     snapshot("controls-microtonal-pl.png", 1180, 900);
     snapshot("controls-microtonal-pl-compact.png", 870, 630);
+    p->setTunedSystem(false);
     p->setInterfaceLanguage(0);
     editor->showMelodyComposer();
     snapshot("controls-en.png", 1180, 900);

@@ -5,14 +5,6 @@
 #include <cmath>
 using namespace palette;
 
-composer::Clip PianoRoll::edited() const {
-    if (!tuned)
-        return clip;
-    auto result = tunedSource;
-    for (int i = 0; i < std::min(result.count, clip.count); ++i)
-        result.notes[size_t(i)].locked = clip.notes[size_t(i)].locked;
-    return result;
-}
 PianoRoll::PianoRoll() {
     setWantsKeyboardFocus(true);
     setNoteEditing(false);
@@ -36,14 +28,15 @@ void PianoRoll::setMicrotonal(bool enabled) {
         repaint();
     }
 }
-void PianoRoll::setClip(const composer::Clip& source, bool resetView) {
+void PianoRoll::setClip(const composer::Clip& c, bool resetView) {
     const auto previous = chosen >= 0 && chosen < clip.count ? clip.notes[chosen] : composer::Note{};
     const bool retainSelection = !resetView && chosen >= 0;
-    resetView = resetView || source.seed != clip.seed || tuned == source.standardTuning();
-    tuned = !source.standardTuning();
-    if (tuned)
-        tunedSource = source;
-    const auto c = soundingRows(source);
+    const bool otherSystem = c.standardTuning() != clip.standardTuning() || c.baseHz != clip.baseHz ||
+                             !pitch::sameTuning(c.tuning, clip.tuning);
+    resetView = resetView || c.seed != clip.seed || otherSystem;
+    tuned = !c.standardTuning();
+    divisions = std::max(1, c.tuning.divisions);
+    topDegree = tuned ? std::max(0, pitch::highestDegree(c.tuning, c.baseHz)) : 127;
     clip = c;
     sourceActivity.fill(0);
     if (resetView) {
@@ -64,6 +57,20 @@ void PianoRoll::setClip(const composer::Clip& source, bool resetView) {
         repaint();
         return;
     }
+    if (tuned) {
+        // At least an octave of degrees, around the phrase.
+        low = c.count ? c.notes[0].pitch : 0;
+        high = low;
+        for (int i = 0; i < c.count; ++i) {
+            low = std::min(low, c.notes[i].pitch);
+            high = std::max(high, c.notes[i].pitch);
+        }
+        low = std::max(0, low - 2);
+        high = std::min(topDegree, std::max(low + divisions, high + 2));
+        low = std::max(0, std::min(low, high - divisions));
+        repaint();
+        return;
+    }
     low = 60;
     high = 72;
     for (int i = 0; i < c.count; ++i) {
@@ -75,7 +82,7 @@ void PianoRoll::setClip(const composer::Clip& source, bool resetView) {
     repaint();
 }
 void PianoRoll::setReference(const composer::Clip& c, bool visible) {
-    reference = soundingRows(c);
+    reference = c;
     showReference = visible;
     repaint();
 }
@@ -128,7 +135,7 @@ juce::Rectangle<float> PianoRoll::noteRect(const composer::Note& n) const {
     auto r = gridArea();
     const float row = r.getHeight() / (high - low + 1);
     // Microtonal notes sit between rows: E half-flat is half a row below E.
-    const float pitch = n.pitch + (microtonal || tuned ? n.cents / 100.0f : 0.0f);
+    const float pitch = n.pitch + (microtonal && !tuned ? n.cents / 100.0f : 0.0f);
     return {r.getX() + float(n.start / clip.length) * r.getWidth(), r.getY() + (high - pitch) * row + 1,
             std::max(3.0f, float(n.duration / clip.length) * r.getWidth() - 1), std::max(2.0f, row - 2)};
 }
@@ -139,7 +146,7 @@ double PianoRoll::beatAt(float x) const {
 }
 int PianoRoll::pitchAt(float y) const {
     auto r = gridArea();
-    return juce::jlimit(0, 127, high - int((y - r.getY()) / (r.getHeight() / (high - low + 1))));
+    return juce::jlimit(0, maxPitch(), high - int((y - r.getY()) / (r.getHeight() / (high - low + 1))));
 }
 void PianoRoll::paint(juce::Graphics& g) {
     g.fillAll(background.darker(0.12f));
@@ -147,6 +154,22 @@ void PianoRoll::paint(juce::Graphics& g) {
     const float row = r.getHeight() / (high - low + 1);
     for (int p = low; p <= high; ++p) {
         const float y = r.getY() + (high - p) * row;
+        if (tuned) {
+            // Degree lanes: octave degrees stand out, numbers where there is room.
+            const bool octave = p % divisions == 0;
+            g.setColour(octave ? juce::Colour(0xff1d2333) : juce::Colour(0xff19212e));
+            g.fillRect(r.getX(), y, r.getWidth(), row);
+            g.setColour(octave ? violet.withAlpha(0.35f) : surface.darker(0.1f));
+            g.fillRoundedRectangle(2.0f, y + 0.5f, 42.0f, std::max(1.0f, row - 1.0f), 1.5f);
+            if (octave || row > 11) {
+                g.setFont(font(10));
+                g.setColour(octave ? text : muted);
+                g.drawText(juce::String(p), 4, int(y), 36, int(row), juce::Justification::centredRight);
+            }
+            g.setColour(octave ? violet.withAlpha(0.3f) : line.withAlpha(0.3f));
+            g.drawHorizontalLine(int(y), r.getX(), r.getRight());
+            continue;
+        }
         const int pc = p % 12;
         const bool black = pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
         g.setColour(black ? juce::Colour(0xff131a26) : juce::Colour(0xff19212e));
@@ -194,7 +217,34 @@ void PianoRoll::paint(juce::Graphics& g) {
     g.setFont(font(9));
     g.setColour(muted);
     g.drawText(interfaceText("BARS", interfaceLanguage), 3, 1, 40, 20, juce::Justification::centredRight);
-    if (harmony.count > 0) {
+    if (tuned) {
+        // Chord symbols belong to 12-TET. A phrase in another tuning names its pitch space instead.
+        g.setColour(violet);
+        const auto space = (clip.tuning.rational ? juce::String(clip.tuning.divisions) + " " +
+                                                       interfaceText("ratios", interfaceLanguage)
+                                                 : juce::String(clip.tuning.divisions) + "-EDO") +
+                           "  /  " + juce::String(clip.baseHz, 2) + " Hz";
+        // The chosen note: degree notation, cents from the base, frequency and the nearest simple ratio.
+        juce::String detail;
+        if (chosen >= 0 && chosen < clip.count) {
+            const int d = clip.notes[chosen].pitch;
+            const int n = std::max(1, clip.tuning.divisions);
+            const double from = pitch::cents(clip.tuning, d);
+            const auto match = pitch::approximateRatio(from);
+            juce::String notation = juce::String(d) + "\\" + juce::String(n);
+            if (clip.tuning.rational) {
+                const auto ratio = clip.tuning.ratios[size_t(d % n)];
+                notation = juce::String(ratio.numerator) + "/" + juce::String(ratio.denominator) + " x 2^" +
+                           juce::String(d / n);
+            }
+            detail = "     |     " + notation + "   " + juce::String(from, 1) + " c   " +
+                     juce::String(pitch::frequency(clip.tuning, clip.baseHz, d), 2) + " Hz   " +
+                     interfaceText("approx. ", interfaceLanguage) + juce::String(match.ratio.numerator) + "/" +
+                     juce::String(match.ratio.denominator) + " (" + juce::String(match.errorCents, 1) + " c)";
+        }
+        g.drawText(interfaceText("DEGREES", interfaceLanguage) + "  /  " + space + detail, int(r.getX()) + 4, 25,
+                   int(r.getWidth()) - 8, 17, juce::Justification::centredLeft);
+    } else if (harmony.count > 0) {
         for (double offset = 0; offset < clip.length; offset += std::max(0.25, harmony.length)) {
             for (int i = 0; i < harmony.count; ++i) {
                 const auto& chord = harmony.chords[i];
@@ -221,7 +271,7 @@ void PianoRoll::paint(juce::Graphics& g) {
     g.reduceClipRegion(r.toNearestInt());
     g.setColour(teal.withAlpha(0.035f));
     g.fillRect(selX, r.getY(), selW, r.getHeight());
-    if (showReference) {
+    if (showReference && reference.baseHz == clip.baseHz && pitch::sameTuning(reference.tuning, clip.tuning)) {
         for (int i = 0; i < reference.count; ++i) {
             const auto& n = reference.notes[i];
             bool unchanged = false;
@@ -268,7 +318,8 @@ void PianoRoll::paint(juce::Graphics& g) {
         if (bounds.getWidth() > 28 && bounds.getHeight() > 10) {
             g.setFont(font(9, true));
             g.setColour(background);
-            g.drawText(noteName(n, microtonal), bounds.toNearestInt().reduced(3, 0),
+            // A phrase in another tuning names its degree, as the rows do, not a 12-TET key.
+            g.drawText(tuned ? juce::String(n.pitch) : noteName(n, microtonal), bounds.toNearestInt().reduced(3, 0),
                        juce::Justification::centredLeft);
         }
     }
@@ -324,7 +375,7 @@ void PianoRoll::mouseDown(const juce::MouseEvent& e) {
         repaint();
         return;
     }
-    if (!noteEditing || !editable || tuned) {
+    if (!noteEditing || !editable) {
         chosen = -1;
         for (int i = clip.count - 1; i >= 0; --i)
             if (noteRect(clip.notes[i]).expanded(1).contains(e.position)) {
@@ -334,7 +385,7 @@ void PianoRoll::mouseDown(const juce::MouseEvent& e) {
         if (editable && chosen >= 0 && e.mods.isShiftDown() && e.mods.isLeftButtonDown()) {
             clip.notes[chosen].locked = !clip.notes[chosen].locked;
             if (onEdit)
-                onEdit(edited());
+                onEdit(clip);
         } else
             dragArmed = e.mods.isLeftButtonDown() && clip.count > 0;
         repaint();
@@ -369,14 +420,14 @@ void PianoRoll::mouseDown(const juce::MouseEvent& e) {
         if (e.mods.isShiftDown()) {
             clip.notes[chosen].locked = !clip.notes[chosen].locked;
             if (onEdit)
-                onEdit(edited());
+                onEdit(clip);
         } else if (e.mods.isPopupMenu()) {
             if (!clip.notes[chosen].locked) {
                 for (int i = chosen; i < clip.count - 1; ++i)
                     clip.notes[i] = clip.notes[i + 1];
                 --clip.count;
                 if (onEdit)
-                    onEdit(edited());
+                    onEdit(clip);
                 chosen = -1;
             }
         } else {
@@ -408,7 +459,7 @@ void PianoRoll::mouseDrag(const juce::MouseEvent& e) {
         repaint();
         return;
     }
-    if (!editable || !noteEditing || tuned)
+    if (!editable || !noteEditing)
         return;
     if (chosen < 0 || clip.notes[chosen].locked || e.mods.isShiftDown() || e.mods.isPopupMenu())
         return;
@@ -424,7 +475,7 @@ void PianoRoll::mouseDrag(const juce::MouseEvent& e) {
             std::round(e.getDistanceFromDragStartX() / gridArea().getWidth() * clip.length / clip.grid) *
             clip.grid;
         n.start = juce::jlimit(0.0, clip.length - n.duration, original.start + delta);
-        n.pitch = juce::jlimit(0, 127,
+        n.pitch = juce::jlimit(0, maxPitch(),
                                original.pitch - int(std::round(e.getDistanceFromDragStartY() /
                                                                (gridArea().getHeight() / (high - low + 1)))));
     }
@@ -433,7 +484,7 @@ void PianoRoll::mouseDrag(const juce::MouseEvent& e) {
 }
 void PianoRoll::mouseUp(const juce::MouseEvent&) {
     if (changed && onEdit)
-        onEdit(edited());
+        onEdit(clip);
     changed = false;
     selectingTime = changingVelocity = false;
     dragArmed = false;
@@ -464,7 +515,7 @@ bool PianoRoll::keyPressed(const juce::KeyPress& k) {
     auto& n = clip.notes[chosen];
     if (k.getTextCharacter() == 'l' || k.getTextCharacter() == 'L')
         n.locked = !n.locked;
-    else if (!noteEditing || tuned)
+    else if (!noteEditing)
         return false;
     else if (!n.locked && (k.getKeyCode() == juce::KeyPress::deleteKey ||
                            k.getKeyCode() == juce::KeyPress::backspaceKey)) {
@@ -473,13 +524,13 @@ bool PianoRoll::keyPressed(const juce::KeyPress& k) {
         --clip.count;
         chosen = -1;
     } else if (!n.locked && k.getKeyCode() == juce::KeyPress::upKey)
-        n.pitch = std::min(127, n.pitch + 1);
+        n.pitch = std::min(maxPitch(), n.pitch + 1);
     else if (!n.locked && k.getKeyCode() == juce::KeyPress::downKey)
         n.pitch = std::max(0, n.pitch - 1);
     else
         return false;
     if (onEdit)
-        onEdit(edited());
+        onEdit(clip);
     repaint();
     return true;
 }

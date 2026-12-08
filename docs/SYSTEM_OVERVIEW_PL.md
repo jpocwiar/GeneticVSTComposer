@@ -14,7 +14,7 @@ Kilka cech wyróżnia projekt:
 
 - **Nie jest to sieć neuronowa.** Główny silnik jest jawnym, sterowalnym algorytmem optymalizacji. Każdą ocenę można rozłożyć na nazwane składniki (przycisk *Explain score*). Opcjonalny lokalny model AI to tylko dodatkowe źródło pomysłów.
 - **Działa w pełni offline i deterministycznie.** To samo ziarno losowości (seed) i te same ustawienia dają ten sam wynik.
-- **Obsługuje nietypowe metra** (7/8, 11/8, 7/16, własne grupowania typu `2+2+3`) i **mikrotonowość**: ćwierćtony w zwykłym trybie oraz osobne laboratorium dla dowolnych strojów równomiernie temperowanych (2–72 stopni na oktawę) i strojów opartych na proporcjach liczbowych.
+- **Obsługuje nietypowe metra** (7/8, 11/8, 7/16, własne grupowania typu `2+2+3`) i **mikrotonowość**: ćwierćtony w 12-TET oraz komponowanie melodii i akordów w dowolnych strojach równomiernie temperowanych (2–72 stopni na oktawę) i strojach opartych na proporcjach liczbowych.
 - **Jest bezpieczny dla pracy na żywo.** Wątek audio nigdy nie czeka na obliczenia i nie alokuje pamięci. Wyszukiwanie zostawia co najmniej dwa rdzenie procesora wolne dla DAW.
 
 ---
@@ -45,7 +45,7 @@ Kilka cech wyróżnia projekt:
 5. Możesz blokować pojedyncze nuty, zaznaczyć fragment do poprawienia, dobrać akordy, dopasować melodię do nowych akordów, zbudować sekcje kompozycji.
 6. Przeciągasz wynik na ścieżkę w DAW albo eksportujesz go do pliku `.mid`.
 
-Interfejs ma cztery główne karty: **Melody** (melodia), **Chords** (akordy), **Microtonal** (niezależne laboratorium mikrotonowe) i **Compose** (rozwijanie motywu w kompozycję). Działa po polsku i po angielsku.
+Interfejs ma trzy główne karty: **Melody** (melodia), **Chords** (akordy) i **Compose** (rozwijanie motywu w kompozycję). Menu **System** w nagłówku wybiera strój następnego generowania; Compose działa w 12-TET. Interfejs działa po polsku i po angielsku.
 
 ---
 
@@ -443,11 +443,11 @@ Eksport kompozycji zapisuje plik MIDI typu 1 z osobnymi ścieżkami melodii i ak
 
 ---
 
-## 12. Laboratorium mikrotonowe
+## 12. Komponowanie w innych strojach
 
-Karta **Microtonal** to osobny świat z własnym bankiem 12 wariantów, akordami, ustawieniami, wyszukiwaniem i historią Undo. Nie używa nazw nut ani skal dur/moll.
+Menu **System** wybiera strój następnego generowania. Bank 12 wariantów jest jeden, a każdy wariant pamięta strój, w którym powstał. W innym stroju karty Melody i Chords zostają, a moduł mikrotonowy dostarcza im własne ustawienia wysokości: strój, podstawę, oktawy, paletę stopni, regułę melodii i harmonii oraz konsonans. Charakter, rytm, długość, metrum, tempo, wyjście MIDI i budżet wyszukiwania to wspólne, automatyzowalne parametry. Karta Chords w innym stroju ma własne akordy i odsłuch duetu. Moduł nie używa nazw nut ani skal dur/moll. Jedna historia Undo obejmuje cały dokument.
 
-![Laboratorium mikrotonowe z wybranymi stopniami 19-EDO](../images/ui-microtonal-controls.png)
+![Karta Melody w 19-EDO z wybranymi siedmioma stopniami](../images/ui-microtonal-controls.png)
 
 **Reprezentacja wysokości.** Nuty są zapisane jako **stopnie** stroju:
 
@@ -549,7 +549,7 @@ Instalacja: `./scripts/setup-ai-midi.sh` (szczegóły w [AI_MIDI.md](AI_MIDI.md)
 
 - **Wyższy fitness to nie „lepsza muzyka”.** To lepsze dopasowanie do jawnych heurystyk i ustawień. Ostatnie słowo należy do słuchacza; służą temu bank wariantów, przypinanie i model preferencji.
 - **Model harmonii z Bacha** opisuje statystykę chorałów, a nie popu czy jazzu. Style są regułami napisanymi ręcznie.
-- **Konsonans proporcji** w laboratorium mikrotonowym to heurystyka dla dźwięków harmonicznych. Nie modeluje barwy zewnętrznego syntezatora.
+- **Konsonans proporcji** w innych strojach to heurystyka dla dźwięków harmonicznych. Nie modeluje barwy zewnętrznego syntezatora.
 - **Palety mikrotonowe** (Rast, Bayati, Saba) dają materiał wysokościowy, a nie pełne wykonawstwo tradycji maqamowej.
 - **Limity**: 512 nut i 128 ćwierćnut na frazę, 64 akordy, 8 sekcji.
 - **Wbudowany dźwięk** służy do szybkiego odsłuchu. Do produkcji należy wysłać MIDI do własnego instrumentu.

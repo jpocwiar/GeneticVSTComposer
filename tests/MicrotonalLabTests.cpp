@@ -1,5 +1,5 @@
 #include "AllocationGuard.h"
-#include "MicrotonalComposerPanel.h"
+#include "MicrotonalChordPanel.h"
 #include "PluginEditor.h"
 #include <algorithm>
 #include <chrono>
@@ -16,6 +16,17 @@ using Processor = GeneticVSTComposerJUCEAudioProcessor;
 void check(bool b, const char* message) {
     if (!b)
         throw std::runtime_error(message);
+}
+// Character, rhythm and search parameters are shared by every system (D5). The 12-TET module's
+// own settings are its pitch settings, which the microtonal module must never change.
+bool samePitchParameters(const juce::ValueTree& before, const juce::ValueTree& after) {
+    const auto a = before.getChildWithName("Parameters"), b = after.getChildWithName("Parameters");
+    for (const char* id : {"root", "scale", "extendedScale", "progression", "extendedProgression", "tension",
+                           "low", "high", "valence", "quality"})
+        if (!a.getChildWithProperty("id", id).isValid() ||
+            !a.getChildWithProperty("id", id).isEquivalentTo(b.getChildWithProperty("id", id)))
+            return false;
+    return true;
 }
 void await(Processor& p) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
@@ -183,6 +194,7 @@ void testMicrotonalLiveSwitching() {
     auto settings = p->microtonalSnapshot().settings;
     settings.tempo = 240;
     settings.followHost = false;
+    settings.gate = 1; // The shared gate (D5) defaults to 0.9. Notes here sound to the loop end.
     p->setMicrotonalSettings(settings);
     p->setMicrotonalMode(true);
     microtonal::Clip clip;
@@ -294,6 +306,7 @@ void testMicrotonalMidiPads() {
     auto settings = p->microtonalSnapshot().settings;
     settings.tempo = 240; // 2000 samples per beat; the initial .125-beat slot lasts 250 samples.
     settings.followHost = false;
+    settings.gate = 1; // Notes sound to the loop end; the shared gate defaults to 0.9.
     p->setMicrotonalSettings(settings);
     p->setMicrotonalMode(true);
     clearBank(*p);
@@ -469,7 +482,7 @@ void testLivePairEligibility() {
     // The shared bank starts with 12-TET phrases; the pinned slot keeps its own.
     check(current.selected == 6 && current.variations[7].favourite && current.variations[7].standardTuning() &&
               current.clip.count > 0 && current.chords.count > 0 && p->microtonalPairAvailability().wasOk() &&
-              current.settings.swing == 0.21 && !current.settings.monitor && current.settings.midiPads &&
+              std::abs(current.settings.swing - 0.21) < 1e-6 && !current.settings.monitor && current.settings.midiPads &&
               current.settings.mpe,
           "generating a pair lost live controls, selection, pins or the result");
     settings.generations = 8;
@@ -560,19 +573,16 @@ void testLivePairRejectsUnplayableSwing() {
               p->isPlaying() && p->microtonalPlaybackSource() == 2 && p->playPosition() > before,
           "unplayable swing replaced the active duet or lost the original error");
     settings.swing = 0.1;
-    check(p->setMicrotonalSettings(settings).wasOk() && p->microtonalSnapshot().settings.swing == 0.1,
+    check(p->setMicrotonalSettings(settings).wasOk() && std::abs(p->microtonalSnapshot().settings.swing - 0.1) < 1e-6,
           "a playable live swing adjustment was rejected");
-    MicrotonalComposerPanel panel(*p);
-    panel.setSize(1140, 746);
+    // Swing is the shared knob of the main editor: the duet keeps its playing value and explains.
     p->setInterfaceLanguage(1);
-    panel.refreshDisplay();
-    dynamic_cast<juce::Button*>(find(panel, "microtonalRhythmTab"))->onClick();
-    auto* swing = dynamic_cast<juce::Slider*>(find(panel, "microtonalSwing"));
-    auto* feedback = dynamic_cast<juce::Label*>(find(panel, "microtonalFeedback"));
-    check(swing && swing->isVisible() && feedback, "missing swing control or feedback");
-    swing->setValue(0.2, juce::sendNotificationSync);
-    check(std::abs(swing->getValue() - 0.1) < 1e-8 && feedback->getText().contains("0,001") &&
-              p->isPlaying(), "swing control failed to restore the playing value and explain the rejected change");
+    auto* swing = p->parameters.getParameter("swing");
+    swing->setValueNotifyingHost(swing->convertTo0to1(0.2f));
+    p->serviceMessageThread();
+    check(std::abs(p->parameters.getRawParameterValue("swing")->load() - 0.1f) < 0.006f &&
+              p->statusText().contains("0,001") && p->isPlaying() && p->microtonalPlaybackSource() == 2,
+          "shared swing failed to restore the playing value and explain the rejected change");
 }
 void testMicrotonalHarmonyWorkflow() {
     auto p = std::make_unique<Processor>();
@@ -640,8 +650,10 @@ void testMicrotonalHarmonyWorkflow() {
         check(std::abs(restored.stats.best.total - score.total) < 1e-9,
               "restoring a melody dropped its local chord context from the displayed score");
     }
-    check(saved.getChildWithName("Parameters").isEquivalentTo(conventional.getChildWithName("Parameters")),
-          "micro harmony changed conventional parameters");
+    check(samePitchParameters(conventional, saved), "micro harmony changed the 12-TET module's pitch settings");
+    check(p->timeSignature().numerator == 7 && p->timeSignature().denominator == 8 &&
+              p->groupingText() == "2+2+3",
+          "micro meter and grouping did not reach the shared parameters");
     const auto pairFile = juce::File::getSpecialLocation(juce::File::tempDirectory)
                               .getNonexistentChildFile("micro-pair-test", ".mid", false);
     check(p->exportMicrotonalMidi(pairFile, 2).wasOk(), "combined micro MIDI export");
@@ -750,7 +762,7 @@ void testMicrotonalHarmonyWorkflow() {
         check(notes == 3, "poly chord export lost voices");
     }
     midiFile.deleteFile();
-    // Own host-meter control must not change the conventional meter parameters.
+    // Host meter is one shared setting (D5): following the DAW moves the meter of every system.
     Head head;
     head.playing = false;
     head.numerator = 5;
@@ -764,9 +776,9 @@ void testMicrotonalHarmonyWorkflow() {
     p->serviceMessageThread();
     check(p->microtonalSnapshot().settings.numerator == 5 &&
               p->microtonalSnapshot().settings.denominator == 8,
-          "own Host meter did not follow the DAW");
-    check(p->parameters.getRawParameterValue("meter")->load() == 0,
-          "own Host meter changed conventional meter");
+          "Host meter did not follow the DAW");
+    check(p->timeSignature().numerator == 5 && p->timeSignature().denominator == 8,
+          "Host meter did not reach the shared meter");
     p->setPlayHead(nullptr);
     settings = p->microtonalSnapshot().settings;
     settings.bars = 0;
@@ -779,7 +791,7 @@ void testMicrotonalHarmonyWorkflow() {
     settings.evolveEachLoop = true;
     settings.population = 8;
     settings.generations = 1;
-    settings.tempo = 400;
+    settings.tempo = 240;
     p->setMicrotonalSettings(settings);
     microtonal::Clip shortLoop;
     shortLoop.tuning = settings.tuning;
@@ -796,7 +808,7 @@ void testMicrotonalHarmonyWorkflow() {
     midi.clear();
     p->processBlock(audio, midi);
     p->startMicrotonalAudition();
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < 20; ++i) {
         midi.clear();
         p->processBlock(audio, midi);
     }
@@ -806,6 +818,8 @@ void testMicrotonalHarmonyWorkflow() {
               p->microtonalSnapshot().stats.rhythmEvaluations > 0,
           "micro evolve-each-loop was not serviced outside the audio thread");
 }
+// The duet starts on the Chords page and keeps playing on Melody: the bank shows its sounding and
+// queued phrase, MIDI pads 48-59 queue the next one and the main Play button stops it.
 void testMicrotonalLiveView(Processor& processor, GeneticVSTComposerJUCEAudioProcessorEditor& editor,
                             const juce::File& screenshots) {
     auto visibleInEditor = [&](const juce::Component* c) {
@@ -835,65 +849,80 @@ void testMicrotonalLiveView(Processor& processor, GeneticVSTComposerJUCEAudioPro
         processor.serviceMessageThread();
         editor.refreshDisplay();
     };
-    auto* output = dynamic_cast<juce::ComboBox*>(find(editor, "microtonalOutputMode"));
-    auto* status = dynamic_cast<juce::Label*>(find(editor, "microtonalLiveStatus"));
-    check(output && status, "microtonal output or live status missing");
-    const bool soloMpe = processor.microtonalSnapshot().settings.mpe;
+    editor.showMicrotonalChords();
+    editor.refreshDisplay();
     button("microtonalPlayTogether").onClick();
     advance();
-    button("microtonalMelodyTab").onClick();
-    check(button("microtonalPlayTogether").getButtonText() == "Zatrzymaj oba" &&
-              processor.isPlaying() && processor.microtonalPlaybackSource() == 2 &&
-              !output->isEnabled() && output->getSelectedId() == 2,
-          "browsing back to melody hid the sounding duet or its MPE routing");
-    button("microtonalLiveTab").onClick();
+    editor.showMelodyComposer();
+    advance();
+    check(processor.isPlaying() && processor.isMicrotonalMode() && processor.microtonalPlaybackSource() == 2,
+          "browsing back to Melody stopped the sounding duet");
+    editor.showMicrotonalChords();
+    editor.refreshDisplay();
+    check(button("microtonalPlayTogether").getButtonText() == juce::String::fromUTF8("Zatrzymaj oba"),
+          "the Chords page did not show the sounding duet");
     auto& pads = button("microtonalMidiPads");
     pads.setToggleState(true, juce::dontSendNotification);
     pads.onClick();
+    check(processor.microtonalSnapshot().settings.midiPads, "the pad switch did not reach the duet");
     const int playing = processor.audibleMicrotonalVariation();
-    const int next = (playing + 1) % microtonal::slotCount;
+    int next = -1;
+    const auto bank = processor.bankSnapshot();
+    const auto chords = processor.microtonalSnapshot().chords;
+    for (int step = 1; step < composer::slotCount && next < 0; ++step) {
+        const auto& candidate = bank[size_t((playing + step) % composer::slotCount)];
+        if (candidate.count > 0 && microtonal::sameTuning(candidate.tuning, chords.tuning))
+            next = (playing + step) % composer::slotCount;
+    }
+    check(playing >= 0 && next >= 0, "the duet fixture needs a second phrase");
     midi.addEvent(juce::MidiMessage::noteOn(9, 48 + next, juce::uint8(96)), 45);
     advance();
     check(processor.audibleMicrotonalVariation() == playing && processor.queuedMicrotonalVariation() == next &&
-              processor.microtonalSnapshot().selected == next && status->getText().contains("Gra ") &&
-              status->getText().contains(juce::String::fromUTF8("Po pętli zagra")),
-          "live view did not show the sounding and MIDI-queued duet");
+              processor.selectedIndex() == next,
+          "a MIDI pad did not queue the next phrase of the duet");
+    editor.showMelodyComposer();
     for (int language : {0, 1}) {
         processor.setInterfaceLanguage(language);
         for (const auto size : {juce::Point<int>{1180, 900}, juce::Point<int>{870, 630}}) {
             editor.setSize(size.x, size.y);
             editor.refreshDisplay();
-            const auto name = juce::String("microtonal-live-") + (language ? "pl" : "en") +
-                              (size.x == 870 ? "-compact.png" : ".png");
-            for (int i = 0; i < microtonal::slotCount; ++i) {
-                auto* pad = find(editor, "microtonalVariation" + juce::String(i));
-                check(visibleInEditor(pad) && pad->getDescription().contains("MIDI " + juce::String(48 + i)),
-                      "live pad missing or MIDI assignment inaccessible");
-                const auto bounds = editor.getLocalArea(pad, pad->getLocalBounds());
-                check(editor.getLocalBounds().contains(bounds) && bounds.getWidth() >= 100 && bounds.getHeight() >= 60,
-                      "live pad clipped or too small at a supported editor size");
-            }
+            int shown = 0;
+            for (auto* child : editor.getChildren())
+                if (auto* pad = dynamic_cast<VariationButton*>(child)) {
+                    const auto bounds = pad->getBoundsInParent();
+                    check(visibleInEditor(pad) && editor.getLocalBounds().contains(bounds) &&
+                              pad->getTooltip().contains("MIDI note " + juce::String(48 + shown)),
+                          "a bank pad is hidden, clipped or lost its MIDI assignment during the duet");
+                    ++shown;
+                }
+            check(shown == composer::slotCount, "Melody did not show the twelve pads during the duet");
             if (screenshots != juce::File()) {
+                const auto name = juce::String("microtonal-duet-") + (language ? "pl" : "en") +
+                                  (size.x == 870 ? "-compact.png" : ".png");
                 juce::FileOutputStream out(screenshots.getChildFile(name));
                 out.setPosition(0);
                 out.truncate();
                 check(juce::PNGImageFormat().writeImageToStream(editor.createComponentSnapshot(editor.getLocalBounds()), out),
-                      "could not save the live view snapshot");
+                      "could not save the duet snapshot");
             }
         }
     }
-    button("microtonalLiveChords").onClick();
-    advance();
-    check(status->getText() == juce::String::fromUTF8("Grają akordy") &&
-              !find(editor, "microtonalVariation0")->isEnabled(), "solo chord state or pad availability unclear");
+    // The main Play button stops the duet started on the Chords page.
+    auto* mainPlay = dynamic_cast<juce::Button*>(find(editor, "main-play"));
+    check(mainPlay && visibleInEditor(mainPlay), "main Play button missing");
+    mainPlay->onClick();
+    for (int i = 0; i < 3; ++i)
+        advance();
+    check(!processor.isPlaying(), "the main Play button did not stop the duet");
+    editor.showMicrotonalChords();
+    editor.refreshDisplay();
     button("playMicrotonal").onClick();
     advance();
-    check(processor.isPlaying() && processor.microtonalPlaybackSource() == 0 &&
-              output->isEnabled() && output->getSelectedId() == (soloMpe ? 2 : 1),
-          "returning to solo melody lost its independent output setting");
+    check(processor.isPlaying() && processor.microtonalPlaybackSource() == 1, "chords did not play solo");
     button("playMicrotonal").onClick();
-    advance();
-    check(!processor.isPlaying(), "live transport did not stop the sounding source");
+    for (int i = 0; i < 3; ++i)
+        advance();
+    check(!processor.isPlaying(), "the Chords page did not stop its chords");
     processor.setPlayHead(nullptr);
 }
 } // namespace
@@ -1186,17 +1215,23 @@ void testSystemSelectorAndArchive() {
     editor->refreshDisplay();
     auto* system = dynamic_cast<juce::ComboBox*>(find(*editor, "system-selector"));
     auto* compose = find(*editor, "compose-main-tab");
-    check(system && compose && system->isVisible() && system->getSelectedId() == 1 && !p->isMicrotonalMode() &&
-              compose->isEnabled() && !find(*editor, "archive-notice")->isVisible(),
+    auto* tuning = find(*editor, "tuning-details");
+    auto* rule = find(*editor, "pitch-rule");
+    auto* consonance = find(*editor, "character-consonance");
+    check(system && compose && system->isVisible() && system->getSelectedId() == 1 && !p->isTunedSystem() &&
+              compose->isEnabled() && !find(*editor, "archive-notice")->isVisible() && tuning && rule &&
+              consonance && !tuning->isVisible() && !rule->isVisible() && !consonance->isVisible(),
           "the System selector did not start in 12-TET");
     system->setSelectedId(119, juce::sendNotificationSync);
     editor->refreshDisplay();
-    check(p->isMicrotonalMode() && p->microtonalTuning().divisions == 19 && !p->microtonalTuning().rational &&
-              system->isVisible() && system->getSelectedId() == 119 && !compose->isEnabled(),
-          "choosing 19-EDO did not open the module's page in 19-EDO");
+    // Melody stays the page: the module of 19-EDO supplies its pitch controls.
+    check(p->isTunedSystem() && !p->isMicrotonalMode() && p->microtonalTuning().divisions == 19 &&
+              !p->microtonalTuning().rational && system->isVisible() && system->getSelectedId() == 119 &&
+              !compose->isEnabled() && tuning->isVisible() && rule->isVisible() && consonance->isVisible(),
+          "choosing 19-EDO did not give Melody the pitch controls of 19-EDO");
     system->setSelectedId(1, juce::sendNotificationSync);
     editor->refreshDisplay();
-    check(!p->isMicrotonalMode() && system->getSelectedId() == 1 && compose->isEnabled(),
+    check(!p->isTunedSystem() && system->getSelectedId() == 1 && compose->isEnabled() && !tuning->isVisible(),
           "choosing 12-TET did not return to the Western pages");
 
     // A version-8 session saved in the microtonal workspace, with the user's own phrase in the
@@ -1224,7 +1259,7 @@ void testSystemSelectorAndArchive() {
     check(p->hasArchivedBank() && !p->bankSnapshot()[0].standardTuning(), "the migration did not archive the other bank");
     check(notice->isVisible() && swap->isVisible() && drop->isVisible(), "a migrated session did not offer its other bank");
     // The selector shows the system of the next generation, the one the session's settings name.
-    check(p->isMicrotonalMode() && system->getSelectedId() == 100 + p->microtonalTuning().divisions,
+    check(p->isTunedSystem() && system->getSelectedId() == 100 + p->microtonalTuning().divisions,
           "the System selector did not follow the restored session");
     swap->onClick();
     check(p->hasArchivedBank() && composer::samePlayback(p->bankSnapshot()[0], western[0]),
@@ -1329,8 +1364,7 @@ void runMicrotonalLabTests(const juce::File& screenshots) {
     check(p->microtonalSnapshot().stats.best.total + 1e-10 >= microtonal::evaluate(generated.clip, s).total,
           "worker evolution lost parent elite");
     const auto after = state(*p);
-    check(before.getChildWithName("Parameters").isEquivalentTo(after.getChildWithName("Parameters")),
-          "micro mode changed melody parameters");
+    check(samePitchParameters(before, after), "micro mode changed the 12-TET module's pitch settings");
     // One bank: the new phrases are in 7-EDO. The 12-TET chord sequence stays untouched.
     for (const auto& clip : p->bankSnapshot())
         check(clip.favourite || clip.tuning.divisions == 7, "micro generation left a 12-TET phrase unpinned");
@@ -1353,7 +1387,7 @@ void runMicrotonalLabTests(const juce::File& screenshots) {
                           -1, nullptr);
     restore(*p, saved);
     const auto exact = p->microtonalSnapshot().clip;
-    check(exact.count == 4 && exact.notes[1].pitch == 1 && p->isMicrotonalMode(),
+    check(exact.count == 4 && exact.notes[1].pitch == 1 && p->isTunedSystem(),
           "micro host-state round trip");
     juce::AudioBuffer<float> audio(2, 128);
     juce::MidiBuffer midi;
@@ -1481,6 +1515,8 @@ void runMicrotonalLabTests(const juce::File& screenshots) {
     check(plain, "the 12-TET phrase did not play after the 7-EDO phrase");
 
     restore(*p, saved);
+    // The duet's player follows the DAW like the main player.
+    p->setMicrotonalMode(true);
     midi.clear();
     p->processBlock(audio, midi);
     Head head;
@@ -1557,92 +1593,135 @@ void runMicrotonalLabTests(const juce::File& screenshots) {
     auto legacy = validState.createCopy();
     legacy.removeChild(legacy.getChildWithName("MicrotonalWorkspace"), nullptr);
     restore(*p, legacy);
-    check(!p->isMicrotonalMode() && p->microtonalSnapshot().settings.population == microtonal::Settings{}.population,
+    // The module's own settings return to their defaults; the shared ones are parameters (D5).
+    check(!p->isTunedSystem() && p->microtonalSnapshot().settings.octaves == microtonal::Settings{}.octaves &&
+              p->microtonalSnapshot().settings.consonance == microtonal::Settings{}.consonance &&
+              p->microtonalSnapshot().settings.bars != 0,
           "legacy session inherited micro workspace settings");
 
-    // Exercise the embedded third tab, controls, translation and snapshots at both supported sizes.
+    // Melody in the session's tuning, its Tuning page and the Chords page, at both supported sizes.
     restore(*p, saved);
     std::unique_ptr<juce::AudioProcessorEditor> baseEditor(p->createEditor());
     auto* editor = dynamic_cast<GeneticVSTComposerJUCEAudioProcessorEditor*>(baseEditor.get());
     editor->setVisible(true);
-    editor->showMicrotonalComposer();
     editor->refreshDisplay();
-    auto* selector = dynamic_cast<juce::ComboBox*>(find(*editor, "microtonalSystem"));
-    check(selector && selector->isVisible() && selector->getParentComponent()->isVisible(),
-          "micro tab did not embed its own panel");
-    p->setPlayHead(&head);
-    p->processBlock(audio, midi);
+    auto* systemSelector = dynamic_cast<juce::ComboBox*>(find(*editor, "system-selector"));
+    auto* rule = dynamic_cast<juce::ComboBox*>(find(*editor, "pitch-rule"));
+    check(p->isTunedSystem() && !p->isMicrotonalMode() && systemSelector && systemSelector->getSelectedId() != 1 &&
+              rule && rule->isVisible() && find(*editor, "tuning-details")->isVisible() &&
+              find(*editor, "character-consonance")->isVisible(),
+          "the restored 7-EDO session did not open Melody with the pitch controls of its tuning");
+    // Shared controls leave the exact base frequency alone.
+    dynamic_cast<juce::Slider*>(find(*editor, "character-density"))->setValue(0.61, juce::sendNotificationSync);
     editor->refreshDisplay();
-    check(find(*editor, "microtonalHostTempo")->isVisible() && !find(*editor, "microtonalTempo")->isVisible(),
-          "following DAW exposed the local tempo control");
-    p->setPlayHead(nullptr);
-    p->processBlock(audio, midi);
+    dynamic_cast<juce::Slider*>(find(*editor, "tuning-octaves"))->setValue(2, juce::sendNotificationSync);
     editor->refreshDisplay();
-    dynamic_cast<juce::Slider*>(find(*editor, "microtonalDensity"))
-        ->setValue(0.61, juce::sendNotificationSync);
-    check(p->microtonalSnapshot().settings.baseHz == exact.baseHz,
-          "an unrelated UI control rounded the exact base frequency");
-    auto* grammar = dynamic_cast<juce::ComboBox*>(find(*editor, "microtonalGrammar"));
-    auto* palette = dynamic_cast<juce::ComboBox*>(find(*editor, "microtonalPalettePreset"));
-    selector->setSelectedId(201, juce::sendNotificationSync);
-    check(grammar && palette && grammar->getSelectedId() == 2 && palette->getSelectedId() == 7 &&
+    check(p->microtonalSnapshot().settings.baseHz == exact.baseHz && p->microtonalSnapshot().settings.octaves == 2,
+          "a tuning control rounded the exact base frequency or ignored the octave range");
+    check(editor->keyPressed(juce::KeyPress('=', juce::ModifierKeys(), '=')) && p->selectedIndex() == 11,
+          "number row did not select slot 12 in another tuning");
+    check(editor->keyPressed(juce::KeyPress('1', juce::ModifierKeys(), '1')) && p->selectedIndex() == 0,
+          "number row did not return to slot 1");
+    const auto phrases = p->bankSnapshot();
+    dynamic_cast<juce::Button*>(find(*editor, "tuning-details"))->onClick();
+    editor->refreshDisplay();
+    auto* preset = dynamic_cast<juce::ComboBox*>(find(*editor, "tuning-preset"));
+    auto* palette = dynamic_cast<juce::ComboBox*>(find(*editor, "degree-palette-preset"));
+    auto* ratioEntry = dynamic_cast<juce::TextEditor*>(find(*editor, "tuning-ratios"));
+    check(preset && palette && ratioEntry && preset->isVisible() && palette->isVisible() && !ratioEntry->isVisible() &&
+              find(*editor, "tuning-divisions")->isVisible(),
+          "the Tuning page did not show the controls of an EDO");
+    preset->setSelectedId(201, juce::sendNotificationSync);
+    editor->refreshDisplay();
+    check(rule->getSelectedId() == 2 && palette->getSelectedId() == 7 && systemSelector->getSelectedId() == 119 &&
               microtonal::degreePaletteText(p->microtonalSnapshot().settings) == "0 3 6 8 11 14 17",
-          "19-EDO starting point did not connect scale steps and melody/chord palette");
-    selector->setSelectedId(204, juce::sendNotificationSync);
-    check(grammar->getSelectedId() == 3 && !palette->isVisible() &&
-              microtonal::ratioText(p->microtonalSnapshot().settings.tuning) == "1/1 5/4 3/2 7/4",
-          "harmonic seventh starting point lost its tuning or grammar");
-    check(editor->keyPressed(juce::KeyPress('=', juce::ModifierKeys(), '=')) &&
-              p->microtonalSnapshot().selected == 11, "number row did not select microtonal slot 12");
-    check(editor->keyPressed(juce::KeyPress('1', juce::ModifierKeys(), '1')) &&
-              p->microtonalSnapshot().selected == 0, "number row did not return to slot 1");
-    auto* ratioEntry = dynamic_cast<juce::TextEditor*>(find(*editor, "microtonalRatios"));
-    ratioEntry->setText("1/1 5/");
-    selector->setSelectedId(8, juce::sendNotificationSync);
+          "19-EDO starting point did not connect scale steps, the palette and the System selector");
+    preset->setSelectedId(204, juce::sendNotificationSync);
     editor->refreshDisplay();
-    check(p->microtonalSnapshot().settings.tuning.divisions == 8 &&
-              p->microtonalSnapshot().clip.tuning.divisions == 7,
-          "tuning controls relabelled existing notes");
-    selector->setSelectedId(102, juce::sendNotificationSync);
-    check(ratioEntry->isVisible() && !palette->isVisible() && ratioEntry->getText() == "1/1 5/4 3/2 7/4",
+    check(rule->getSelectedId() == 3 && ratioEntry->isVisible() && !find(*editor, "tuning-divisions")->isVisible() &&
+              microtonal::ratioText(p->microtonalSnapshot().settings.tuning) == "1/1 5/4 3/2 7/4",
+          "harmonic seventh starting point lost its tuning or rule");
+    ratioEntry->setText("1/1 5/");
+    preset->setSelectedId(8, juce::sendNotificationSync);
+    editor->refreshDisplay();
+    check(p->microtonalSnapshot().settings.tuning.divisions == 8 && !p->microtonalSnapshot().settings.tuning.rational,
+          "choosing 8-EDO did not reach the next search");
+    for (int i = 0; i < composer::slotCount; ++i)
+        check(composer::samePlayback(phrases[size_t(i)], p->bankSnapshot()[size_t(i)]),
+              "tuning controls relabelled existing notes");
+    preset->setSelectedId(102, juce::sendNotificationSync);
+    editor->refreshDisplay();
+    check(ratioEntry->isVisible() && ratioEntry->getText() == "1/1 5/4 3/2 7/4" &&
+              p->microtonalSnapshot().settings.tuning.rational,
           "returning to ratios lost the last applied tuning after an incomplete edit");
     ratioEntry->setText("1/1 9/8 5/4 4/3 3/2 5/3 15/8");
-    dynamic_cast<juce::TextButton*>(find(*editor, "applyMicrotonalRatios"))->onClick();
-    check(p->microtonalSnapshot().settings.tuning.rational, "ratio control did not apply independent tuning");
+    dynamic_cast<juce::Button*>(find(*editor, "apply-tuning-ratios"))->onClick();
+    editor->refreshDisplay();
+    check(p->microtonalSnapshot().settings.tuning.rational && p->microtonalSnapshot().settings.tuning.divisions == 7,
+          "ratio control did not apply exact ratios");
+    auto shoot = [&](const juce::String& name) {
+        if (screenshots == juce::File())
+            return;
+        screenshots.createDirectory();
+        juce::FileOutputStream out(screenshots.getChildFile(name));
+        out.setPosition(0);
+        out.truncate();
+        juce::PNGImageFormat().writeImageToStream(editor->createComponentSnapshot(editor->getLocalBounds()), out);
+    };
+    auto inside = [&](const char* id) {
+        auto* component = find(*editor, id);
+        return component && component->isVisible() &&
+               editor->getLocalBounds().contains(editor->getLocalArea(component, component->getLocalBounds()));
+    };
     for (const auto size : {juce::Point<int>{1180, 900}, juce::Point<int>{870, 630}}) {
         editor->setSize(size.x, size.y);
+        editor->showWorkflowPage(5);
         editor->refreshDisplay();
-        for (const char* id :
-             {"microtonalSystem", "microtonalGrammar", "microtonalCopyMelody", "microtonalSwitchAtLoop",
-              "generateMicrotonal", "playMicrotonal", "microtonalTempo"}) {
-            auto* component = find(*editor, id);
-            check(component && component->isVisible() &&
-                      editor->getLocalBounds().contains(
-                          editor->getLocalArea(component, component->getLocalBounds())),
-                  "micro controls clipped at supported editor size");
-        }
-        if (screenshots != juce::File()) {
-            screenshots.createDirectory();
-            juce::FileOutputStream out(screenshots.getChildFile(
-                size.x == 1180 ? "microtonal-lab.png" : "microtonal-lab-compact.png"));
-            out.setPosition(0); out.truncate();
-            juce::PNGImageFormat().writeImageToStream(
-                editor->createComponentSnapshot(editor->getLocalBounds()), out);
-        }
+        for (const char* id : {"tuning-preset", "tuning-ratios", "apply-tuning-ratios", "degree-palette"})
+            check(inside(id), "Tuning page controls clipped at a supported editor size");
+        shoot(size.x == 1180 ? "microtonal-tuning.png" : "microtonal-tuning-compact.png");
+        editor->showWorkflowPage(-1);
+        editor->refreshDisplay();
+        for (const char* id : {"system-selector", "tuning-details", "pitch-rule", "character-consonance",
+                               "tuning-octaves", "tuning-base", "copy-melody", "main-play"})
+            check(inside(id), "Melody controls of another tuning clipped at a supported editor size");
+        shoot(size.x == 1180 ? "microtonal-melody.png" : "microtonal-melody-compact.png");
     }
+    // A click on a note of a phrase in another tuning names its degree, cents, Hz and nearest ratio.
+    PianoRoll* roll = nullptr;
+    for (auto* child : editor->getChildren())
+        if (auto* candidate = dynamic_cast<PianoRoll*>(child))
+            roll = candidate;
+    check(roll && p->selectedClip().count > 0 && !p->selectedClip().standardTuning(), "tuned roll fixture");
+    for (int y = 30; roll->chosenNote() < 0 && y < roll->getHeight() - 30; y += 3)
+        for (int x = 48; roll->chosenNote() < 0 && x < roll->getWidth(); x += 5) {
+            const juce::Point<float> point{float(x), float(y)};
+            const auto now = juce::Time::getCurrentTime();
+            const juce::MouseEvent click(juce::Desktop::getInstance().getMainMouseSource(), point,
+                                         juce::ModifierKeys::leftButtonModifier, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                         static_cast<juce::Component*>(roll), static_cast<juce::Component*>(roll),
+                                         now, point, now, 1, false);
+            roll->mouseDown(click);
+            roll->mouseUp(click);
+        }
+    check(roll->chosenNote() >= 0, "a note of a phrase in another tuning could not be selected");
+    shoot("microtonal-note.png");
     p->setInterfaceLanguage(1);
+    editor->setSize(1180, 900);
     editor->refreshDisplay();
-    if (screenshots != juce::File()) {
-        editor->setSize(1180, 900);
-        juce::FileOutputStream out(screenshots.getChildFile("microtonal-lab-pl.png"));
-        out.setPosition(0); out.truncate();
-        juce::PNGImageFormat().writeImageToStream(editor->createComponentSnapshot(editor->getLocalBounds()),
-                                                  out);
-    }
-    check(dynamic_cast<juce::TextButton*>(find(*editor, "generateMicrotonal"))
-              ->getButtonText()
-              .contains(juce::String::fromUTF8("Generuj")),
-          "micro panel ignores Polish language");
+    shoot("microtonal-melody-pl.png");
+    check(dynamic_cast<juce::Button*>(find(*editor, "copy-melody"))->getButtonText() !=
+              juce::String("Copy into this tuning"),
+          "Melody in another tuning ignores Polish language");
+    editor->showMicrotonalChords();
+    editor->refreshDisplay();
+    auto* selector = dynamic_cast<juce::ComboBox*>(find(*editor, "microtonalSystem"));
+    check(selector && selector->isVisible() && selector->getParentComponent()->isVisible() &&
+              dynamic_cast<juce::Button*>(find(*editor, "generateMicrotonalChords"))
+                  ->getButtonText()
+                  .contains(juce::String::fromUTF8("akordy")),
+          "the Chords page of another tuning is missing or ignores Polish language");
+    shoot("microtonal-chords-pl.png");
     auto* meter = dynamic_cast<juce::ComboBox*>(find(*editor, "microtonalMeter"));
     meter->setText("7/8", juce::sendNotificationSync);
     editor->refreshDisplay();
@@ -1652,14 +1731,14 @@ void runMicrotonalLabTests(const juce::File& screenshots) {
     dynamic_cast<juce::ComboBox*>(find(*editor, "microtonalGrouping"))
         ->setText("3+2+2", juce::sendNotificationSync);
     editor->refreshDisplay();
+    // Meter, bars and grouping are shared with the Melody page (D5).
     check(p->microtonalSnapshot().settings.numerator == 7 &&
               p->microtonalSnapshot().settings.denominator == 8 &&
               !p->microtonalSnapshot().settings.hostMeter && p->microtonalSnapshot().settings.bars == 2 &&
-              p->microtonalSnapshot().settings.groupCount == 3,
-          "micro UI did not commit meter, bars and grouping");
+              p->microtonalSnapshot().settings.groupCount == 3 && p->timeSignature().numerator == 7 &&
+              p->phraseBarCount() == 2,
+          "Chords UI did not commit the shared meter, bars and grouping");
     const bool followedBeforeTabChange = p->microtonalSnapshot().settings.followHost;
-    dynamic_cast<juce::TextButton*>(find(*editor, "microtonalChordsTab"))->onClick();
-    editor->refreshDisplay();
     check(p->microtonalSnapshot().settings.followHost == followedBeforeTabChange &&
               !editor->keyPressed(juce::KeyPress('2', juce::ModifierKeys(), '2')),
           "browsing chords changed transport or kept hidden variation shortcuts active");
@@ -1667,34 +1746,29 @@ void runMicrotonalLabTests(const juce::File& screenshots) {
     await(*p);
     editor->refreshDisplay();
     check(p->microtonalSnapshot().chords.count > 0 && p->microtonalSnapshot().chords.length == 7,
-          "micro Chords UI did not generate its own sequence");
+          "the Chords page did not generate its own sequence");
     dynamic_cast<juce::TextButton*>(find(*editor, "microtonalMelodyFromChords"))->onClick();
     await(*p);
     editor->refreshDisplay();
     check(p->microtonalSnapshot().clip.length == 7 && p->microtonalSnapshot().clip.tuning.rational,
-          "micro UI melody-from-chords action did not use the chord tuning and duration");
+          "melody-from-chords did not use the chord tuning and duration");
+    p->setInterfaceLanguage(0);
     for (const auto size : {juce::Point<int>{1180, 900}, juce::Point<int>{870, 630}}) {
         editor->setSize(size.x, size.y);
         editor->refreshDisplay();
-        for (const char* id : {"generateMicrotonalChords", "microtonalChordRhythm", "microtonalPlayTogether",
-                               "revoiceMicrotonalChords"}) {
-            auto* c = find(*editor, id);
-            check(c && c->isVisible() &&
-                      editor->getLocalBounds().contains(editor->getLocalArea(c, c->getLocalBounds())),
-                  "micro chord controls clipped");
-        }
-        if (screenshots != juce::File()) {
-            juce::FileOutputStream out(screenshots.getChildFile(
-                size.x == 1180 ? "microtonal-chords.png" : "microtonal-chords-compact.png"));
-            out.setPosition(0); out.truncate();
-            juce::PNGImageFormat().writeImageToStream(
-                editor->createComponentSnapshot(editor->getLocalBounds()), out);
-        }
+        for (const char* id : {"microtonalSystem", "microtonalGrammar", "generateMicrotonalChords",
+                               "microtonalChordRhythm", "microtonalPlayTogether", "revoiceMicrotonalChords",
+                               "playMicrotonal", "microtonalMidiPads", "system-selector"})
+            check(inside(id), "chord controls clipped at a supported editor size");
+        shoot(size.x == 1180 ? "microtonal-chords.png" : "microtonal-chords-compact.png");
     }
+    p->setInterfaceLanguage(1);
     testMicrotonalLiveView(*p, *editor, screenshots);
-    editor->showChordComposer();
-    check(!p->isMicrotonalMode() && !selector->getParentComponent()->isVisible(),
-          "leaving micro tab did not hide it");
+    systemSelector->setSelectedId(1, juce::sendNotificationSync);
+    editor->refreshDisplay();
+    check(!p->isTunedSystem() && !p->isMicrotonalMode() && !selector->getParentComponent()->isVisible() &&
+              find(*editor, "compose-main-tab")->isEnabled(),
+          "choosing 12-TET on the Chords page did not return to the Western Chords page");
     std::cout << "Microtonal lab: isolation, worker, state/migration, precise MIDI/audio, MPE cleanup, no "
                  "audio allocations and embedded UI passed.\n";
 }

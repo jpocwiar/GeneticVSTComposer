@@ -31,7 +31,7 @@ class VariationButton : public juce::Button {
 };
 class ComposerGuide;
 class ChordComposerPanel;
-class MicrotonalComposerPanel;
+class MicrotonalChordPanel;
 class CompositionPanel;
 class TransportButton : public juce::TextButton {
   public:
@@ -57,7 +57,8 @@ class GeneticVSTComposerJUCEAudioProcessorEditor : public juce::AudioProcessorEd
     void showGuide();
     void showChordComposer();
     void showMelodyComposer();
-    void showMicrotonalComposer();
+    // The Chords page of the microtonal module, shown by the Chords tab in another system.
+    void showMicrotonalChords();
     void showCompositionWorkspace();
     void refreshDisplay();
     void showWorkflowPage(int page);
@@ -91,6 +92,25 @@ class GeneticVSTComposerJUCEAudioProcessorEditor : public juce::AudioProcessorEd
     // Variations of the other bank of a migrated session: Swap brings them in, Delete drops them.
     juce::Label archiveNotice;
     juce::TextButton archiveSwap{"Swap"}, archiveDelete{"Delete"};
+    // The Melody page in another system shows the module's pitch settings where 12-TET shows its
+    // own (D5): the tuning replaces root and scale, the rule replaces harmony, consonance replaces
+    // tension, octaves and base pitch replace the note range, and Copy replaces Build family.
+    // The Tuning / MIDI page holds the starting points, a custom EDO, exact ratios and degrees.
+    bool tunedPage = false, tunedRational = false;
+    juce::TextButton tuningButton, copyMelody{"Copy into this tuning"};
+    juce::ComboBox pitchRule, tuningPreset, palettePreset;
+    juce::Slider consonance, octaves, baseHz, divisions;
+    juce::TextEditor ratiosEntry, degreeEntry;
+    juce::TextButton applyRatios{"Apply"}, applyDegrees{"Use degrees"};
+    uint64_t shownTuningRevision = ~uint64_t{0};
+    int shownTuningLanguage = -1;
+    void syncTuningControls();
+    void commitTuning(const microtonal::Settings&);
+    void chooseTuningPreset();
+    void applyRatioText();
+    void applyDegreeText();
+    void updatePitchControls();
+    juce::String tuningDescription(const microtonal::Settings&) const;
     bool chordPage = false, microPage = false, compositionPage = false;
     juce::ToggleButton editNotes{"Edit notes"}, customSearch{"Custom budget"};
     juce::Slider searchPopulation, searchGenerations, crossover;
@@ -125,6 +145,7 @@ class GeneticVSTComposerJUCEAudioProcessorEditor : public juce::AudioProcessorEd
     juce::TextButton regenerateLayer, removeLayer;
     std::array<bool, 4> tracksPresent{true, false, false, false}, trackMuted{};
     bool generatedBass = false, bassFamily = false, bassMenuFamily = false, melodyHasNotes = false;
+    bool westernPhrase = true; // The displayed phrase is in 12-TET, so the Western tools apply.
     int selectedTrack = 0, shownTrack = -1, pendingTrack = 0, pendingSlot = -1;
     int workflowPage = -1, shownFamilyMode = -1, legacyBassMode = 0;
     juce::String inheritedMeter, inheritedGrouping, inheritedBars, inheritedGrid;
@@ -151,7 +172,7 @@ class GeneticVSTComposerJUCEAudioProcessorEditor : public juce::AudioProcessorEd
     juce::Label microInfo;
     std::unique_ptr<ComposerGuide> guide;
     std::unique_ptr<ChordComposerPanel> chordPanel;
-    std::unique_ptr<MicrotonalComposerPanel> microPanel;
+    std::unique_ptr<MicrotonalChordPanel> microPanel;
     std::unique_ptr<CompositionPanel> compositionPanel;
     std::vector<std::unique_ptr<SliderAttachment>> sliderAttachments;
     std::vector<std::unique_ptr<ComboAttachment>> comboAttachments;

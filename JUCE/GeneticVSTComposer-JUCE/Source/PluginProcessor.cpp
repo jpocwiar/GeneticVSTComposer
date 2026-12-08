@@ -199,11 +199,6 @@ GeneticVSTComposerJUCEAudioProcessor::GeneticVSTComposerJUCEAudioProcessor()
       pendingBank(bank), audioBank(bank),
       captureEvents(std::make_unique<std::array<CaptureEvent, captureCapacity>>()) {
     cacheAudioParameters();
-    // New phrases span four bars even when the host uses an odd or compound meter.
-    // The engine's explicit beat-length mode remains available to imported and older phrases.
-    microModule.settings.bars = 4;
-    microModule.settings.followHost = true;
-    microModule.settings.hostMeter = true;
     publishMicrotonalLocked();
     pendingComposition = std::make_unique<CompositionSchedule>();
     audioComposition = std::make_unique<CompositionSchedule>();
@@ -611,6 +606,15 @@ void Processor::setPlaybackRegion(double start, double end, bool enabled) {
     ++pendingRegionSerial;
 }
 void Processor::startAudition() {
+    // With chords, a phrase in another tuning and chords in the same system play as a duet on the
+    // microtonal player. Every other phrase plays on the main player.
+    if (param("auditionChords") > 0.5f && !selectedClip().standardTuning() &&
+        microtonalPairAvailability().wasOk()) {
+        startMicrotonalAudition(2);
+        return;
+    }
+    if (microtonalMode.load())
+        setMicrotonalMode(false);
     compositionRequested.store(false);
     compositionSourceSelected.store(false);
     chordPreview.store(false);
@@ -793,7 +797,7 @@ std::vector<composer::FitnessTerm> Processor::fitnessBreakdown() const {
     composer::Clip chords;
     {
         std::lock_guard<std::mutex> lock(documentMutex);
-        request.microtonal = microModule.settings;
+        request.microtonal = microSettingsLocked();
         chords = chordClip;
     }
     request.microtonal.tuning = clip.tuning;
@@ -904,26 +908,6 @@ void Processor::applyHostMeter() {
         groupUnit = denominator;
     }
 }
-bool Processor::applyMicrotonalHostMeterLocked() {
-    const auto& current = microModule.settings;
-    const int signature = hostMeterSignature.load();
-    const int numerator = signature >> 8, denominator = signature & 255;
-    if (!current.hostMeter || !signature ||
-        (current.numerator == numerator && current.denominator == denominator))
-        return true;
-    auto updated = current;
-    updated.numerator = numerator;
-    updated.denominator = denominator;
-    updated.groupCount = 0;
-    updated.groupUnit = denominator;
-    if (!microtonal::valid(updated))
-        return false;
-    if (microSearchActive.load())
-        cancelled.store(true);
-    microModule.settings = updated;
-    publishMicrotonalLocked(true, false);
-    return true;
-}
 void Processor::finishCapture() {
     const auto end = captureWrite.load(std::memory_order_acquire);
     const auto start = captureOrigin.load(std::memory_order_acquire);
@@ -1010,13 +994,34 @@ void Processor::serviceMessageThread() {
             publishLocked();
     }
     if (microtonalMode.load()) {
-        bool evolve = false;
+        applyHostMeter();
+        bool rejected = false;
+        std::array<float, 3> playing{};
         {
             std::lock_guard<std::mutex> lock(documentMutex);
             applyMicroPadSelectionLocked();
-            applyMicrotonalHostMeterLocked();
-            evolve = microModule.settings.evolveEachLoop;
+            // The duet and the pads hold performed copies, so shared timing changes republish them.
+            const std::array<float, 3> timing{param("swing"), param("gate"), param("humanize")};
+            if (timing != publishedMicroTiming && (microPlaybackSource == 2 || microModule.settings.midiPads)) {
+                std::string error;
+                if (microPlaybackSource == 2)
+                    microtonalPlaybackClipLocked(2, nullptr, &error);
+                if (error.empty()) {
+                    publishMicrotonalLocked(false, true);
+                } else {
+                    // An unplayable duet keeps the playing timing and explains why.
+                    rejected = true;
+                    playing = publishedMicroTiming;
+                    assignStatusLocked(juce::String(error));
+                }
+            }
         }
+        if (rejected) {
+            setParameter("swing", playing[0]);
+            setParameter("gate", playing[1]);
+            setParameter("humanize", playing[2]);
+        }
+        const bool evolve = cached.evolveEachLoop->load() > 0.5f;
         if (evolve && microEvolveRequested.load() && !busy.load()) {
             microEvolveRequested.store(false);
             generateMicrotonal(true);
@@ -1087,6 +1092,17 @@ int Processor::phraseLengthMenuId() const {
     return 5;
 }
 void Processor::setPhraseBarCount(int bars) {
+    {
+        // One length for every system (D5): a chosen bar count replaces the module's length in beats.
+        std::lock_guard<std::mutex> lock(documentMutex);
+        if (microModule.settings.bars == 0 && bars > 0) {
+            microModule.settings.bars = bars;
+            publishMicrotonalLocked(true, false);
+        }
+    }
+    setPhraseBarParameters(bars);
+}
+void Processor::setPhraseBarParameters(int bars) {
     switch (bars) {
     case 1: setParameter("extendedBars", 0); setParameter("bars", 0); break;
     case 2: setParameter("extendedBars", 0); setParameter("bars", 1); break;
@@ -1323,6 +1339,15 @@ void Processor::performRiffSearch(const SearchJob& job) {
     searchSerialValue.fetch_add(1, std::memory_order_relaxed);
 }
 void Processor::generate(bool evolve, bool overHarmony) {
+    // A new bank in another system comes from the module of that system (D3).
+    if (!evolve && !overHarmony && tunedSystem.load()) {
+        if (hasDraft()) {
+            setStatus("Apply or discard the preview before generating.");
+            return;
+        }
+        beginMicrotonalSearch(false, 0);
+        return;
+    }
     beginSearch(evolve, overHarmony, false);
 }
 void Processor::evolveRegion(double start, double end) {
@@ -1451,10 +1476,12 @@ void Processor::beginMicrotonalSearch(bool evolve, int action) {
     job.independentMicrotonal = true;
     job.evolve = evolve;
     job.microAction = action;
+    applyHostMeter();
     {
         std::lock_guard<std::mutex> lock(documentMutex);
         applyMicroPadSelectionLocked();
-        if (!applyMicrotonalHostMeterLocked()) {
+        job.microSettings = microSettingsLocked();
+        if (!microtonal::valid(job.microSettings)) {
             assignStatusLocked("This meter and bar count exceed 128 quarter-note beats. Choose fewer bars.");
             busy.store(false);
             return;
@@ -1466,7 +1493,6 @@ void Processor::beginMicrotonalSearch(bool evolve, int action) {
             return;
         }
         microSearchActive.store(true);
-        job.microSettings = microModule.settings;
         job.microSettings.seed = uint32_t(seedGenerator.nextInt());
         job.microParent = microMelodyLocked();
         job.microHarmony = microChordsLocked();

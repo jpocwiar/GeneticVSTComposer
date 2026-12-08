@@ -235,7 +235,7 @@ void documentFingerprints(Processor& p, const std::string& prefix, std::map<std:
     micro.i(workspace.selected);
     add(micro, workspace.chordSettings);
     add(micro, workspace.chords);
-    micro.b(p.isMicrotonalMode()).i(p.microtonalPlaybackSource());
+    micro.b(p.isTunedSystem()).i(p.microtonalPlaybackSource());
     for (auto* parameter : p.getParameters())
         if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(parameter))
             params.s(ranged->paramID.toStdString()).d(ranged->getValue());
@@ -282,15 +282,14 @@ std::string playbackFingerprint(const juce::File& fixture, int scenario) {
     Head head;
     head.playing = scenario == 0;
     p->setPlayHead(&head);
-    const bool micro = p->isMicrotonalMode();
+    // The same paths as the interface: the main player plays a phrase in every tuning, and the
+    // microtonal player plays chords and the duet in another tuning.
+    const bool micro = p->isTunedSystem();
     // The internal accompaniment is audio-only unless chord MIDI is enabled.
     parameter(*p, "chordMidiOut", 1);
     switch (scenario) {
     case 1:
-        if (micro)
-            p->startMicrotonalAudition(0);
-        else
-            p->setPreview(true);
+        p->setPreview(true);
         break;
     case 2:
         if (micro)

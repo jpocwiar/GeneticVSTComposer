@@ -197,10 +197,12 @@ void runCompositionPanelTests() {
     }
     editor->showMelodyComposer();
     check(!panel.isVisible(), "returning to Melody left Compose visible");
-    editor->showMicrotonalComposer();
+    processor->setTunedSystem(true);
+    editor->showMicrotonalChords();
+    processor->setTunedSystem(false);
     editor->showCompositionWorkspace();
     check(!processor->isMicrotonalMode() && panel.isVisible(),
-          "opening Compose did not leave the independent microtonal workspace");
+          "opening Compose did not leave the Chords page of another tuning");
     processor->releaseResources();
 }
 

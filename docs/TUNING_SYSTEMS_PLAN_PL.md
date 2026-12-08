@@ -77,7 +77,7 @@ Wynikają z tego trzy reguły:
 **D4. System nie jest parametrem automatyzacji.**
 Zmiana stroju w środku utworu przez automatykę nie ma sensu. System zapisuje się w stanie dokumentu. Wszystkie istniejące ID parametrów zostają bez zmian.
 
-**D5. Wspólne suwaki charakteru i rytmu.** *(przyjęte)*
+**D5. Wspólne suwaki charakteru i rytmu.** *(przyjęte, zrobione)*
 Gęstość, synkopy, pauzy, dynamika, arousal, weirdness, różnorodność, siła ewolucji, swing, gate, humanize, metrum, grupowanie, siatka, długość, typ frazy i budżet wyszukiwania to jeden zestaw parametrów APVTS, wspólny dla wszystkich modułów i automatyzowany. Zmiana systemu ich nie rusza. Moduł ma własne tylko ustawienia wysokości: w 12-TET tonikę, skalę, progresję i jazziness, w module mikrotonowym strój, bazę, oktawy, paletę stopni, regułę i konsonans.
 *Koszt:* sesje trybu mikrotonowego tracą przy migracji swoje osobne wartości tych suwaków i przejmują wartości z parametrów.
 *Alternatywa:* osobne kopie w każdej przestrzeni. Nic nie ginie, ale wartości trybu mikrotonowego nie dają się automatyzować, a UI musi przepinać suwaki.
@@ -249,7 +249,18 @@ Kryterium: testy UI zaktualizowane i zielone. Zrzuty ekranu przeglądasz Ty.
 - Pady podpisują system frazy w innym stroju (np. „19-EDO”).
 - Teksty EN/PL dla nowych elementów i komunikatów, przewodnik (`guide_en/pl.txt`) opisuje jeden bank, menu System, D7 i archiwum.
 - Testy: selektor System, przejścia między stronami, pasek archiwum (Zamień, Usuń, Cofnij). Zrzuty ekranu w obu rozmiarach powstają jak dotąd (`plugin_tests microtonal-lab <katalog>`, `plugin_tests presets <katalog>`).
-- **Zostaje na później:** wspólne panele charakteru i rytmu (D5); scalenie `MicrotonalComposerPanel` z kartami Melodia i Akordy oraz usunięcie `MicrotonalVariationPad`; pasy stopni z `DegreeRoll` i nazwy stopni w głównym `PianoRoll`; wyszarzanie zachodnich narzędzi przy frazie w innym stroju (dziś odmawiają komunikatem); podpis klawisza transpozycji D7 w UI.
+- **Zostaje na później:** wspólne panele charakteru i rytmu (D5); scalenie `MicrotonalComposerPanel` z kartami Melodia i Akordy oraz usunięcie `MicrotonalVariationPad`; pasy stopni z `DegreeRoll` i nazwy stopni w głównym `PianoRoll`; wyszarzanie zachodnich narzędzi przy frazie w innym stroju (dziś odmawiają komunikatem); podpis klawisza transpozycji D7 w UI. *Wszystko to zrobione w dokończeniu poniżej.*
+
+**Dokończenie kroku 6 i D5 (zrobione):**
+
+- **D5.** Moduł mikrotonowy trzyma tylko ustawienia wysokości (strój, baza, oktawy, paleta stopni, reguła, konsonans) i ustawienia akordów. `microSettingsLocked()` nakłada na nie wspólne parametry: charakter, rytm, długość, metrum, grupowanie, siatkę, swing, gate, humanize, tempo, Follow DAW, metrum z hosta, ewolucję co pętlę, budżet wyszukiwania i wyjście MIDI. `setMicrotonalSettings` zapisuje zmienione wspólne pola z powrotem jako parametry. Koszt zgodny z D5: sesja przejmuje wartości parametrów, także wybór MPE (fixture `micro-ratios` miał MPE zapisane w module, a parametr wyjścia ma pitch bend).
+- **Melodia w innym stroju.** Pole Strój zastępuje tonikę i skalę, Reguły melodii i harmonii zastępują progresję, Konsonans dochodzi do Charakteru, Oktawy i Podstawa / Hz ustalają rejestr. Panel Strój / MIDI ma punkty wyjścia, własne EDO, proporcje, paletę stopni i wyjście MIDI. „Kopiuj do tego stroju” zastępuje „Copy Melody into slot” i zapisuje kopię w następnym nieprzypiętym wariancie.
+- **Akordy w innym stroju.** `MicrotonalChordPanel` (akordy, duet, eksport, przełącznik Pady MIDI 48–59 dla duetu). `MicrotonalComposerPanel` i `MicrotonalVariationPad` są usunięte.
+- **Odtwarzacze.** Główny odtwarzacz gra frazy w każdym stroju. Odtwarzacz mikrotonowy (`isMicrotonalMode`) gra tylko akordy i duet z karty Akordy. Stan menu System to osobne `tunedSystem` (zapisywane jako `active`), więc wczytana sesja nie włącza odtwarzacza duetu. Duet gra dalej na karcie Melodia: karty wariantów pokazują grającą i kolejkowaną frazę, a główne Graj go zatrzymuje, także przy Follow DAW. Wspólny swing, gate lub humanize, który zrobiłby duet niegrywalnym, wraca do grającej wartości, a status wyjaśnia przyczynę.
+- **PianoRoll.** Nuty frazy w innym stroju mają numer stopnia. Kliknięta nuta pokazuje w nagłówku zapis stopnia, centy od bazy, Hz i najbliższą prostą proporcję.
+- **Zachodnie narzędzia.** Edycje fragmentu, kształt, aranżacja i dodawanie partii są wyszarzone dla frazy w innym stroju. Opis strony mówi, co działa tylko w 12-TET, a co w każdym stroju (pętla, eksport zakresu, Zachowaj rytm). Strona Na żywo / MIDI w innym stroju opisuje D7.
+- **Teksty.** Tłumaczenia EN/PL nowych kontrolek, przewodnik (rozdział 9), `README.md`, `SYSTEMS.md`, `SYSTEM_OVERVIEW_PL.md`, `PRACTICAL_CONTROLS.md`, `DEVELOPMENT.md`. Nowy zrzut `images/ui-microtonal-controls.png`. Plik `images/ui-microtonal-live-pl.png` nie ma już odnośników.
+- **Testy.** 20/20 w CTest. Wzorce golden: zmieniły się tylko `play/0` i `play/1` sesji `micro-19edo` i `micro-ratios`, bo frazę gra teraz główny odtwarzacz. 12-TET, eksport i dokument bez zmian. Presety z Dokumentów wczytują się, a zapis i odczyt dają identyczny stan.
 
 ### Krok 7: sprzątanie i dokumentacja (S)
 
@@ -282,3 +293,15 @@ Muzycznie nic się nie zmienia. Szybki odsłuch po kroku 6 ma to potwierdzić.
 ## Lista kontrolna trybu mikrotonowego (nic nie może zniknąć)
 
 EDO 2–72 i stroje z proporcji, baza 20–1000 Hz, 1–3 oktawy. Paleta stopni i jej presety (wszystkie, 5 i 7 z kwint, własna). Trzy reguły (proste proporcje, stopnie skali, szereg harmoniczny). Presety systemów (19-EDO siedem stopni, 31-EDO szereg harmoniczny, diatonika naturalna, 4:5:6:7). *Copy Melody into slot*. Dwanaście wariantów z archiwum różnorodności, piny i blokady. Akordy: 2–6 głosów, voicing, oryginalność, kolor, jasność, rozwiązanie, rytm harmoniczny, kształt rytmu, revoice. *Melody from chords*, *New chords + melody*, *Play together*. *Switch at loop*, pady MIDI 48–59, rząd cyfr. Metrum z hosta, ewolucja w każdej pętli. Eksport z bendem ±2 i MPE ±48. Undo/redo. Keep rhythm i *Melody on rhythm*, Riff i Motif. Swing, gate, humanize. Populacja, pokolenia, krzyżowanie, ziarno.
+
+**Sprawdzenie po dokończeniu kroku 6:**
+
+- Strój, baza, oktawy, paleta i jej presety, reguły, presety systemów: Melodia (Strój, Reguły, Oktawy, Podstawa) i panel Strój / MIDI, a także karta Akordy. Test: `microtonal-lab` (19-EDO, 4:5:6:7, 8-EDO, proporcje, powrót do proporcji po niedokończonej edycji).
+- *Copy Melody into slot*: „Kopiuj do tego stroju” na karcie Melodia.
+- Dwanaście wariantów, archiwum różnorodności, piny, blokady: wspólny bank i karty wariantów. Edycja nut i blokady działają na wierszach stopni.
+- Akordy z wszystkimi ustawieniami, revoice, *Melody from chords*, *New chords + melody*, *Play together*, eksport akordów i duetu: karta Akordy.
+- *Switch at loop* i rząd cyfr: wspólne. Pady 48–59: główny odtwarzacz zawsze, duet po włączeniu przełącznika na karcie Akordy (domyślnie wyłączony, jak dotąd).
+- Metrum z hosta, ewolucja co pętlę, swing, gate, humanize, Keep rhythm, *Melody on rhythm* (tryb źródła), Riff i Motif (typ frazy), populacja, pokolenia, krzyżowanie: wspólne parametry karty Melodia.
+- Eksport z bendem ±2 i MPE ±48: wspólne wyjście MIDI. Undo/redo: jedna historia.
+- Podgląd nuty (stopień, centy, Hz, proporcja): nagłówek piano rolla i wykres akordów.
+- Ziarno: jak dotąd wynika z wyszukiwania i zapisuje się w klipie; osobnej kontrolki nie było ani w starym panelu, ani teraz.
