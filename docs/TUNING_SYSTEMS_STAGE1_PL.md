@@ -11,8 +11,9 @@ Status: **przyjęty 8 grudnia 2026, w realizacji**. Punkt wyjścia: etap 0 zapis
 | 2. Moduł ogólny | zrobiony |
 | 3. Tonika i skale | zrobiony |
 | 4. Reguła „Skala i tonika” | kod i testy gotowe; czeka na odsłuch A–H, strojenie wag i zapis wzorców reguły 3 |
-| 5. Akordy przybliżane przez strój | kod i testy gotowe; czeka na odsłuch B–F i decyzję w sprawie 53-EDO (niżej) |
-| 6–8 | do zrobienia |
+| 5. Akordy przybliżane przez strój | kod i testy gotowe; czeka na odsłuch B–F. 53-EDO: wybrana możliwość 2 (skale 5-limitowe) |
+| 6. Nazwy wszędzie i teksty | zrobiony; zrzuty w `images/` i nazwy w 19-, 24-, 31- i 53-EDO czekają na Twój przegląd |
+| 7–8 | do zrobienia |
 
 Różnice wobec planu, które wyszły w trakcie:
 
@@ -37,7 +38,7 @@ Różnice wobec planu, które wyszły w trakcie:
   - działa tylko wtedy, gdy fraza jest w tym samym stroju co bieżąca skala;
   - obejmuje odtwarzanie i eksport melodii; akordy zostają bez zmian, jak w 12-TET.
 - **Przycisk stroju** na karcie Melodia stoi tam, gdzie w 12-TET jest przełącznik Microtones. Tonika i Skala zajmują miejsce Root i Scale.
-- **Karta Akordy w innym stroju** ma jeszcze starą listę palet (wszystkie / 5 / 7 z kwint). Wymieni ją krok 6.
+- **Karta Akordy w innym stroju** ma od kroku 6 Tonikę i Skalę jak karta Melodia, także w stroju z proporcji (tonika reguły 3 jest wtedy proporcją). Stara lista palet (wszystkie / 5 / 7 z kwint) zniknęła. Pole proporcji z przyciskiem Zastosuj jest wiersz niżej.
 - **Wagi reguły 3 (przed odsłuchem).** Harmoniczność to średnia ważona czterech części:
 
   | Część | z akordami | bez akordów |
@@ -91,13 +92,17 @@ Różnice wobec planu, które wyszły w trakcie:
 - **Etykiety nie zależą od przewrotu.** `identifyChord` sprawdza każdą prymę, a przy dwóch odczytach wygrywa wcześniejszy szablon (C–D–G to zawsze G sus4). Dzięki temu Revoice zachowuje etykietę. Wykres na karcie Akordy pokazuje symbole: C, Dm, vE7 (4:5:6:7), Dsub, a bez nazw liter „3/2 maj”. Pełna nazwa jest w linii wybranego dźwięku.
 - **Melodia na akordach w regule 3** w 60 % nut ze stabilnych stopni bierze dźwięk brzmiącego akordu.
 - **Czas GA akordów w regule 3** jest o 5–10 % krótszy niż w regule 1, bo naprawy wymaga tylko akord zmieniony mutacją.
-- **Do decyzji: 53-EDO (przypadek E).** Skala „Major” z katalogu to łańcuch kwint, czyli diatonika pitagorejska: tercja 81/64 odbiega od 5/4 o 21,5 c. W skali nie ma więc żadnego 4:5:6, są tylko akordy sus i 53-EDO przechodzi na rezerwę. Oczekiwanie z tabeli odsłuchu (czysta tercja vE) wymaga skali z vE, np. C D vE F G vA vB. Katalog D9 takiej skali nie ma. Możliwości:
-  1. zostawić jak jest: w 53-EDO dur to dur pitagorejski;
-  2. dodać do katalogu skale 5-limitowe (dur i moll z vE, vA, vB) dla EDO, w których różnią się od pitagorejskich: 41, 53, 65, 72;
-  3. dopuścić w akordzie dźwięk oddalony o jeden stopień od stopnia skali (vE zamiast E). Melodia grałaby wtedy E na tle vE, czyli przecinek różnicy.
-
-  Proponuję 2, jako mały dodatek do kroku 6.
+- **53-EDO (przypadek E): wybrana możliwość 2.** Skala „Major” z katalogu to łańcuch kwint, czyli diatonika pitagorejska: tercja 81/64 odbiega od 5/4 o 21,5 c, więc w skali nie było żadnego 4:5:6 i 53-EDO przechodziło na rezerwę. Katalog ma teraz w grupie zachodniej trzy skale 5-limitowe: durową (C D vE F G vA vB), molową naturalną (C D ^Eb F G ^Ab ^Bb) i molową harmoniczną (C D ^Eb F G ^Ab vB). Są tylko w EDO z kwintą diatoniczną, w których przecinek syntoniczny ma co najmniej jeden krok (`splitsComma`): z listy menu w 22- i 53-EDO, poza nią m.in. w 41-EDO. Przypadek E używa skali durowej 5-limitowej i gra vA moll, F dur, C dur. Odrzucone możliwości: zostawić dur pitagorejski albo dopuścić w akordzie dźwięk o krok od skali (melodia grałaby wtedy E na tle vE).
 - **Próg 20 c a 19-EDO.** 7/4 w 19-EDO odbiega o 21 c, więc 4:5:6:7 tam nie ma. Zestaw nie ma przypadku, który by to rozstrzygał, bo A gra trzema głosami. Próg zostaje na 20 c, chyba że odsłuch powie inaczej.
+- **Krok 6: nazwy.**
+  - Pola Własne stopnie przyjmują nazwy nut stroju zamiast numerów, w dowolnej kolejności, razem z toniką, np. `C D vE F G vA vB` w 53-EDO. Liczby działają jak dotąd.
+  - Rolka Melodii w gęstych strojach (31-, 53-EDO) podpisuje wiersze skali, gdy najmniejszy krok skali daje co najmniej 10 px; w innym razie tylko wiersze toniki. Nuty są wtedy za niskie na podpis, więc nazwa jest w nagłówku klikniętej nuty.
+  - Wykres karty Akordy podpisuje wiersze nazwami nut tak samo, od toniki następnej generacji, gdy akordy są w jej stroju. Bez nazw literowych zostają numery stopni. Numer przy oktawie nie nachodzi już na sąsiedni.
+  - Linia pod statystykami karty Akordy wymienia rodzaje akordów stroju z największym błędem w centach (`maj 6.0 c   min 6.0 c   h7 6.0 c …`); podpowiedź ma pełne nazwy. W stroju z proporcji błąd jest najmniejszy po wszystkich prymach.
+- **Palety „5 / 7 stopni z kwint” zostają w katalogu.** Stara lista karty Akordy dawała w 7 strojach (10-, 15-, 20-, 25-, 30-EDO: równa pentatonika; 13- i 18-EDO: 7 kwint o trzech wielkościach kroku) palety, których katalog D9 nie ma, bo nie są MOS. Katalog dodaje je jako grupę `fifths` („5 stopni z kwint”, „7 stopni z kwint”), tylko tam, gdzie żadna skala katalogu nie ma tych stopni. Test sprawdza wszystkie EDO 2–72, żeby żadna paleta nie zniknęła.
+- **Teksty kroku 6:** przewodnik (rozdział 9, EN i PL), `README.md`, `SYSTEMS.md`, `SYSTEM_OVERVIEW_PL.md`, `PRACTICAL_CONTROLS.md`. Dochodzą tłumaczenia dwóch komunikatów wyboru skali i podpowiedzi *Fit to scale*, która w obu językach była dotąd po angielsku. Podpowiedzi samej rolki (`PianoRoll`) były po angielsku już przed etapem 1 i tak zostają.
+- **Zrzuty:** `images/ui-tuned-melody.png` i `ui-tuned-chords.png` w obu rozmiarach (31-EDO, d-moll na Melodii, D-dur na Akordach) oraz nowy `ui-microtonal-controls.png` (Melodia po polsku). `plugin_tests microtonal-lab <katalog>` robi je razem z resztą zrzutów; generacja do zrzutów działa tylko wtedy, gdy katalog jest podany, i jest cofana.
+- **Zestaw odsłuchowy** jest wygenerowany od nowa po kroku 6 (`plugin_tests listening <katalog>`): E gra teraz w skali durowej 5-limitowej.
 - **Do obejrzenia przy strojeniu wag.** Przy 16 taktach GA reguł 1 i 3 prawie nie poprawia populacji startowej: reguła 1 z 85,35 do 85,35, reguła 3 z 81,7 do 82,8. Przy 4 taktach poprawa jest wyraźna (88 → 98). Reguła 1 zachowuje się tak samo przed etapem 1.
 
 ## Kontekst
@@ -335,7 +340,7 @@ Kryterium: wzorce starych reguł bez zmian. Wzorce nowej reguły zapisane po zaa
 Odsłuch: B, C, D, E i F w duecie z melodią. B: septymy naturalne bez dudnień. D: inny charakter niż dur i moll, ale spójny. F: rezerwa brzmi jak dziś. 19-EDO z 4:5:6:7 rozstrzyga, czy próg 20 c zostaje.
 Kryterium: każdy akord z silnika ma etykietę zgodną ze swoimi dźwiękami, wzorce.
 
-### Krok 6: nazwy wszędzie i teksty (M)
+### Krok 6: nazwy wszędzie i teksty (M) *(zrobiony; zrzuty i nazwy do przeglądu)*
 
 - PianoRoll: wiersze i nuty z nazwami (D11), wiersze skali podświetlone, nagłówek klikniętej nuty z nazwą, stopniem, centami, Hz i proporcją.
 - Podpis transpozycji D7 z nazwą interwału.

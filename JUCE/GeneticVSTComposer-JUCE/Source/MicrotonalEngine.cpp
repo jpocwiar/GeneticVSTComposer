@@ -124,6 +124,44 @@ bool setDegreePalette(Settings& s, const std::string& text, std::string& error) 
     next.palette.fill(0);
     std::istringstream input(text);
     std::string token;
+    // Note names (D11), e.g. "D E F# G A B C#": the degrees they name above the tonic, in any order.
+    // The tonic must be among them. Numbers are degrees above the tonic, as before.
+    std::vector<std::string> tokens;
+    while (input >> token)
+        tokens.push_back(token);
+    const bool named = std::any_of(tokens.begin(), tokens.end(), [](const std::string& t) {
+        return t.find_first_not_of("0123456789") != std::string::npos;
+    });
+    if (named) {
+        const int n = s.tuning.divisions;
+        std::vector<int> degrees;
+        for (const auto& t : tokens) {
+            int degree = -1;
+            if (t.find_first_not_of("0123456789") == std::string::npos && t.size() <= 2)
+                degree = std::stoi(t) < n ? std::stoi(t) : -1;
+            else if (const auto found = pitch::degreeOfName(s.tuning, s.baseHz, t))
+                degree = ((*found - s.tonic) % n + n) % n;
+            if (degree < 0) {
+                error = "Use note names of this tuning or degree numbers below the octave division.";
+                return false;
+            }
+            degrees.push_back(degree);
+        }
+        std::sort(degrees.begin(), degrees.end());
+        degrees.erase(std::unique(degrees.begin(), degrees.end()), degrees.end());
+        if (degrees.front() != 0 || int(degrees.size()) > maxDegrees) {
+            error = "Include the tonic among the note names.";
+            return false;
+        }
+        for (const int d : degrees)
+            next.palette[size_t(next.paletteCount++)] = d;
+        s.palette = next.palette;
+        s.paletteCount = next.paletteCount;
+        error.clear();
+        return true;
+    }
+    input.clear();
+    input.str(text);
     while (input >> token) {
         if (token.empty() || token.size() > 2 || token.find_first_not_of("0123456789") != std::string::npos ||
             next.paletteCount >= maxDegrees) {

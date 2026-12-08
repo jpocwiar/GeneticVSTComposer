@@ -1362,7 +1362,7 @@ void testSystemSelectorAndArchive() {
 }
 // Tonic and Scale on the Melody page of another tuning (stage 1, step 3).
 void testTonicAndScale(Processor& p, GeneticVSTComposerJUCEAudioProcessorEditor& editor, juce::ComboBox& scaleBox,
-                       juce::ComboBox& tonicBox, juce::ComboBox& systemSelector) {
+                       juce::ComboBox& tonicBox, juce::ComboBox& systemSelector, const juce::File& screenshots) {
     const auto choose = [&](juce::ComboBox& box, const juce::String& text) {
         for (int i = 0; i < box.getNumItems(); ++i)
             if (box.getItemText(i) == text) {
@@ -1397,6 +1397,40 @@ void testTonicAndScale(Processor& p, GeneticVSTComposerJUCEAudioProcessorEditor&
               palette() == "0 5 8 13 18 21 26" && p.microtonalScale() == "western:1" &&
               scaleBox.getText() == "Natural minor" && tonicBox.getText() == "D",
           "a new EDO lost the scale or the tonic");
+    if (screenshots != juce::File()) {
+        // Note names on the roll (D11): a bank in D natural minor of 31-EDO under Scale and tonic, in
+        // both languages and sizes. Undo returns the bank, so later checks see the same document.
+        auto s = p.microtonalSnapshot().settings;
+        const auto rule = s.grammar;
+        s.grammar = microtonal::PitchGrammar::scaleTonic;
+        check(p.setMicrotonalSettings(s).wasOk(), "rule of the names snapshot");
+        p.generateMicrotonal(false);
+        await(p);
+        const int language = p.interfaceLanguageIndex();
+        const juce::Point<int> size{editor.getWidth(), editor.getHeight()};
+        for (int shownLanguage : {0, 1}) {
+            p.setInterfaceLanguage(shownLanguage);
+            for (const auto shownSize : {juce::Point<int>{1180, 900}, juce::Point<int>{870, 630}}) {
+                editor.setSize(shownSize.x, shownSize.y);
+                editor.refreshDisplay();
+                screenshots.createDirectory();
+                juce::FileOutputStream out(screenshots.getChildFile(
+                    juce::String("microtonal-names-") + (shownLanguage ? "pl" : "en") +
+                    (shownSize.x == 870 ? "-compact.png" : ".png")));
+                out.setPosition(0);
+                out.truncate();
+                check(juce::PNGImageFormat().writeImageToStream(
+                          editor.createComponentSnapshot(editor.getLocalBounds()), out),
+                      "could not save the names snapshot");
+            }
+        }
+        p.setInterfaceLanguage(language);
+        editor.setSize(size.x, size.y);
+        p.undo();
+        s.grammar = rule;
+        check(p.setMicrotonalSettings(s).wasOk(), "restoring the rule after the names snapshot");
+        editor.refreshDisplay();
+    }
     // A scale with two step sizes that 12-TET does not have.
     bool mos = false;
     for (int i = 0; i < scaleBox.getNumItems() && !mos; ++i)
@@ -1789,7 +1823,7 @@ void runMicrotonalLabTests(const juce::File& screenshots) {
               systemSelector->getSelectedId() == 119 &&
               microtonal::degreePaletteText(p->microtonalSnapshot().settings) == "0 3 6 8 11 14 17",
           "19-EDO starting point did not connect scale steps, the scale and the System selector");
-    testTonicAndScale(*p, *editor, *scaleBox, *tonicBox, *systemSelector);
+    testTonicAndScale(*p, *editor, *scaleBox, *tonicBox, *systemSelector, screenshots);
     preset->setSelectedId(201, juce::sendNotificationSync);
     editor->refreshDisplay();
     preset->setSelectedId(204, juce::sendNotificationSync);
@@ -1914,7 +1948,8 @@ void runMicrotonalLabTests(const juce::File& screenshots) {
         editor->refreshDisplay();
         for (const char* id : {"microtonalSystem", "microtonalGrammar", "generateMicrotonalChords",
                                "microtonalChordRhythm", "microtonalPlayTogether", "revoiceMicrotonalChords",
-                               "playMicrotonal", "microtonalMidiPads", "system-selector"})
+                               "playMicrotonal", "microtonalMidiPads", "system-selector", "microtonalTonic",
+                               "microtonalScale", "microtonalRatios", "applyMicrotonalRatios"})
             check(inside(id), "chord controls clipped at a supported editor size");
         shoot(size.x == 1180 ? "microtonal-chords.png" : "microtonal-chords-compact.png");
     }
@@ -1937,6 +1972,64 @@ void runMicrotonalLabTests(const juce::File& screenshots) {
         check(p->setMicrotonalSettings(before).wasOk(), "restoring settings after the reserve check");
         editor->refreshDisplay();
         check(!hint->getText().contains("template"), "the reserve note stayed for an older rule");
+    }
+    {
+        // D9, D10 on the Chords page: Tonic and Scale lists in an EDO, the chord types of the tuning,
+        // and a tuning change that keeps the scale and moves the tonic to the nearest degree.
+        const auto before = p->microtonalSnapshot().settings;
+        selector->setSelectedId(31, juce::sendNotificationSync);
+        editor->refreshDisplay();
+        auto* tonicList = dynamic_cast<juce::ComboBox*>(find(*editor, "microtonalTonic"));
+        auto* scaleList = dynamic_cast<juce::ComboBox*>(find(*editor, "microtonalScale"));
+        check(tonicList && scaleList && tonicList->isVisible() && scaleList->isVisible() &&
+                  p->microtonalSnapshot().settings.tuning.divisions == 31 &&
+                  !p->microtonalSnapshot().settings.tuning.rational,
+              "the Chords page has no Tonic and Scale lists in 31-EDO");
+        scaleList->setSelectedId(1, juce::sendNotificationSync);
+        tonicList->setSelectedId(6, juce::sendNotificationSync);
+        editor->refreshDisplay();
+        auto s = p->microtonalSnapshot().settings;
+        check(s.tonic == 5 && s.paletteCount == 7 && s.palette[2] == 10 && p->microtonalScale() == "western:0" &&
+                  scaleList->getText() == "Major" && tonicList->getText() == "D",
+              "the Chords page did not choose D major in 31-EDO");
+        auto* types = dynamic_cast<juce::Label*>(find(*editor, "microtonalChordTypes"));
+        check(types && types->getText().contains("maj ") && types->getText().contains("h7 ") &&
+                  types->getTooltip().contains("harmonic seventh"),
+              "the Chords page does not list the chord types of 31-EDO");
+        const auto rule = s.grammar;
+        if (screenshots != juce::File()) {
+            // Named chords of Scale and tonic for the documentation; Undo below returns the chords.
+            s.grammar = microtonal::PitchGrammar::scaleTonic;
+            check(p->setMicrotonalSettings(s).wasOk(), "rule of the chords snapshot");
+            dynamic_cast<juce::TextButton*>(find(*editor, "generateMicrotonalChords"))->onClick();
+            await(*p);
+        }
+        for (const auto size : {juce::Point<int>{1180, 900}, juce::Point<int>{870, 630}}) {
+            editor->setSize(size.x, size.y);
+            editor->refreshDisplay();
+            for (const char* id : {"microtonalTonic", "microtonalScale", "microtonalChordTypes"})
+                check(inside(id), "Tonic, Scale or chord types clipped at a supported editor size");
+            shoot(size.x == 1180 ? "microtonal-chords-scale.png" : "microtonal-chords-scale-compact.png");
+        }
+        if (screenshots != juce::File()) {
+            p->undo();
+            s.grammar = rule;
+            check(p->setMicrotonalSettings(s).wasOk(), "restoring the rule after the chords snapshot");
+            editor->refreshDisplay();
+        }
+        selector->setSelectedId(19, juce::sendNotificationSync);
+        editor->refreshDisplay();
+        s = p->microtonalSnapshot().settings;
+        check(s.tuning.divisions == 19 && s.tonic == 3 && s.paletteCount == 7 && s.palette[2] == 6 &&
+                  p->microtonalScale() == "western:0" && scaleList->getText() == "Major" &&
+                  tonicList->getText() == "D",
+              "a tuning change on the Chords page lost the scale or the tonic");
+        check(p->setMicrotonalSettings(before).wasOk(), "restoring settings after the scale check");
+        editor->refreshDisplay();
+        // Exact ratios keep Tonic and Scale, as on Melody: the tonic of rule 3 is a ratio.
+        check(tonicList->isVisible() && tonicList->getText() == "1/1" && scaleList->isVisible() &&
+                  p->microtonalScale().empty(),
+              "Tonic and Scale lists missing for exact ratios");
     }
     p->setInterfaceLanguage(1);
     testMicrotonalLiveView(*p, *editor, screenshots);

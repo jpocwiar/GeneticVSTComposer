@@ -11,6 +11,19 @@ class PianoRoll : public juce::Component, public juce::SettableTooltipClient {
     void setNoteEditing(bool enabled);
     void setMicrotonal(bool enabled);
     void setInterfaceLanguage(int language) { interfaceLanguage = language; }
+    // Names and scale of a phrase in another tuning (D11). They apply when the phrase is in this
+    // tuning at this base; any other phrase is named from degree 0 without a scale.
+    struct PitchSpace {
+        pitch::Tuning tuning;
+        double baseHz = 0;
+        int tonic = 0;
+        std::vector<int> degrees;          // above the tonic; empty means every degree
+        std::optional<pitch::Scale> scale; // a catalog scale, which spells its degrees
+        juce::String name;                 // "D Major" for the header
+    };
+    void setPitchSpace(PitchSpace);
+    // The live transposition by keys 60 and up (D7), in steps of the phrase's tuning.
+    void setTransposition(int steps);
     void selectAllTime();
     void setRegion(double start, double end);
     double regionStart() const { return selectionStart; }
@@ -37,7 +50,11 @@ class PianoRoll : public juce::Component, public juce::SettableTooltipClient {
     // A phrase in another tuning uses degree lanes: one row per degree of its tuning, octaves
     // marked, and every edit stays in degrees up to the highest degree below MIDI key 127.
     bool tuned = false;
-    int divisions = 12, topDegree = 127;
+    int divisions = 12, topDegree = 127, transposition = 0;
+    PitchSpace space;
+    bool ownSpace() const;
+    juce::String degreeName(int degree, bool withOctave) const;
+    bool inScale(int degree) const;
     int maxPitch() const { return tuned ? topDegree : 127; }
     composer::Harmony harmony;
     int low = 48, high = 79, chosen = -1;

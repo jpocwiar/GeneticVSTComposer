@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "ScaleControls.h"
 #include "ChordComposerPanel.h"
 #include "ChordGenerator.h"
 #include "ComposerGuide.h"
@@ -1840,9 +1841,9 @@ void Editor::syncTuningControls() {
         pitchRule.addItem(tr("Scale steps"), 2);
         pitchRule.addItem(tr("Harmonic series"), 3);
         degreeEntry.setTextToShowWhenEmpty(tr("All degrees"), muted);
-        degreeEntry.setTooltip(tr("Degree numbers above the tonic within an octave, starting at 0. Example in 19-EDO: "
-                                  "0 3 6 8 11 14 17. Empty uses the complete pitch space. Applies to the next search; "
-                                  "locked notes retain their pitches."));
+        degreeEntry.setTooltip(tr("Degree numbers above the tonic within an octave, starting at 0, or note names. "
+                                  "Example in 19-EDO: 0 3 6 8 11 14 17, or C D E F G A B. Empty uses the complete "
+                                  "pitch space. Applies to the next search; locked notes retain their pitches."));
         tonicBox.setTooltip(tr("The degree the scale starts on. Phrases end on it and resolving chords contain it. "
                                "Applies to the next search."));
         scaleBox.setTooltip(tr("Scales of this tuning: Western scales where the tuning has letter names, scales "
@@ -1885,112 +1886,32 @@ void Editor::syncScaleControls(const microtonal::Settings& s) {
         shownScaleTuning = s.tuning;
         shownScaleBase = s.baseHz;
         shownScaleLanguage = language;
-        // Each tonic spelled as the tonic of its own scale (D11): degree numbers or ratios when the
-        // tuning has no letter names.
-        tonicBox.clear(juce::dontSendNotification);
-        for (int degree = 0; degree < s.tuning.divisions; ++degree)
-            tonicBox.addItem(juce::String(pitch::noteName(s.tuning, s.baseHz, degree, degree, false)), degree + 1);
-        // Western scales, then a submenu per MOS family, then the harmonic series and every degree.
-        scaleBox.clear(juce::dontSendNotification);
-        shownScaleIds.clear();
-        auto* root = scaleBox.getRootMenu();
-        const auto catalog = theory::generalModule().scales(s.tuning);
-        auto add = [&](juce::PopupMenu& menu, const std::string& id, const juce::String& text) {
-            shownScaleIds.push_back(id);
-            menu.addItem(int(shownScaleIds.size()), text);
-        };
-        bool heading = false;
-        for (const auto& scale : catalog)
-            if (scale.group == pitch::ScaleGroup::western) {
-                if (!std::exchange(heading, true))
-                    root->addSectionHeader(tr("Western scales"));
-                add(*root, scale.id, tr(scale.name));
-            }
-        // A family is "mos:period:generator:size"; two families with one name (53-EDO has two
-        // pentatonics) also show their generator, e.g. 22\53.
-        const auto familyOf = [](const std::string& id) { return id.substr(0, id.find_last_of(':')); };
-        const auto titleOf = [this](const pitch::Scale& s) {
-            return s.name == s.family ? juce::String(s.family) : tr(s.name) + "  " + s.family;
-        };
-        std::vector<std::string> families;
-        std::vector<juce::String> titles;
-        for (const auto& scale : catalog)
-            if (scale.group == pitch::ScaleGroup::mos &&
-                std::find(families.begin(), families.end(), familyOf(scale.id)) == families.end()) {
-                families.push_back(familyOf(scale.id));
-                titles.push_back(titleOf(scale));
-            }
-        if (!families.empty())
-            root->addSectionHeader(tr("Two step sizes (MOS)"));
-        for (size_t f = 0; f < families.size(); ++f) {
-            auto title = titles[f];
-            if (std::count(titles.begin(), titles.end(), titles[f]) > 1) {
-                const auto parts = juce::StringArray::fromTokens(juce::String(families[f]), ":", "");
-                title << "  (" << parts[2] << "\\" << s.tuning.divisions << ")";
-            }
-            juce::PopupMenu family;
-            for (const auto& mode : catalog)
-                if (mode.group == pitch::ScaleGroup::mos && familyOf(mode.id) == families[f])
-                    add(family, mode.id, title + "  " + mode.pattern);
-            root->addSubMenu(title, family);
-        }
-        root->addSeparator();
-        for (const auto& scale : catalog)
-            if (scale.group == pitch::ScaleGroup::harmonic || scale.group == pitch::ScaleGroup::all)
-                add(*root, scale.id, tr(scale.name));
-        add(*root, "custom", tr("Custom degrees"));
-        scaleBox.setItemEnabled(int(shownScaleIds.size()), false);
+        scalecontrols::fillTonics(tonicBox, s.tuning, s.baseHz);
+        shownScaleIds = scalecontrols::fillScales(scaleBox, s.tuning, language);
     }
-    auto found = std::find(shownScaleIds.begin(), shownScaleIds.end(), scaleIdOf(s));
-    if (found == shownScaleIds.end()) {
-        // A scale the catalog lists under another entry, e.g. Major in 7-EDO is All degrees.
-        std::vector<int> degrees(s.palette.begin(), s.palette.begin() + s.paletteCount);
-        if (degrees.empty())
-            for (int degree = 0; degree < s.tuning.divisions; ++degree)
-                degrees.push_back(degree);
-        if (const auto scale = pitch::identifyScale(s.tuning, degrees))
-            found = std::find(shownScaleIds.begin(), shownScaleIds.end(), scale->id);
-    }
-    scaleBox.setSelectedId(found != shownScaleIds.end() ? int(found - shownScaleIds.begin()) + 1
-                                                        : int(shownScaleIds.size()),
-                           juce::dontSendNotification);
+    scalecontrols::showScale(scaleBox, shownScaleIds, s, processor.microtonalScale());
     tonicBox.setSelectedId(s.tonic + 1, juce::dontSendNotification);
+    // The roll names phrases of this tuning from the tonic and spells the scale (D11).
+    PianoRoll::PitchSpace space;
+    space.tuning = s.tuning;
+    space.baseHz = s.baseHz;
+    space.tonic = s.tonic;
+    space.degrees.assign(s.palette.begin(), s.palette.begin() + s.paletteCount);
+    const auto id = scaleIdOf(s);
+    if (id != "custom")
+        space.scale = pitch::findScale(s.tuning, id);
+    space.name = tonicBox.getText() + " " + (space.scale ? tr(space.scale->name) : tr("Custom degrees"));
+    roll.setPitchSpace(std::move(space));
 }
 std::string Editor::scaleIdOf(const microtonal::Settings& s) const {
-    if (auto id = processor.microtonalScale(); !id.empty())
-        return id;
-    if (s.paletteCount == 0)
-        return "all";
-    const std::vector<int> degrees(s.palette.begin(), s.palette.begin() + s.paletteCount);
-    if (const auto scale = pitch::identifyScale(s.tuning, degrees))
-        return scale->id;
-    return "custom";
+    return scalecontrols::scaleIdOf(s, processor.microtonalScale());
 }
 void Editor::chooseScale(const std::string& id, int tonic) {
     shownTuningRevision = ~uint64_t{0};
     report(processor.setMicrotonalScale(id, tonic));
 }
-// A palette belongs to its tuning. The scale stays when the new tuning offers it (Major from 19-
-// to 31-EDO) and the tonic moves to the nearest degree; otherwise every degree is available.
 void Editor::retune(microtonal::Settings& s, const pitch::Tuning& next) const {
-    const double tonicCents = pitch::cents(s.tuning, s.tonic);
-    const auto distance = [tonicCents](double cents) {
-        const double d = std::fmod(std::abs(cents - tonicCents), 1200.0);
-        return std::min(d, 1200.0 - d);
-    };
-    const auto id = scaleIdOf(s);
-    s.tuning = next;
-    s.tonic = 0;
-    for (int degree = 1; degree < next.divisions; ++degree)
-        if (distance(pitch::cents(next, degree)) < distance(pitch::cents(next, s.tonic)) - 1e-9)
-            s.tonic = degree;
-    s.palette.fill(0);
-    s.paletteCount = 0;
-    const auto scale = id == "custom" ? std::nullopt : pitch::findScale(next, id);
-    if (scale && scale->group != pitch::ScaleGroup::all && int(scale->degrees.size()) < next.divisions) {
-        std::copy(scale->degrees.begin(), scale->degrees.end(), s.palette.begin());
-        s.paletteCount = int(scale->degrees.size());
-    }
+    scalecontrols::retune(s, next, scaleIdOf(s));
 }
 void Editor::chooseTuningPreset() {
     auto s = processor.microtonalSettings();
@@ -2055,7 +1976,8 @@ void Editor::applyDegreeText() {
     auto s = processor.microtonalSettings();
     std::string error;
     if (!microtonal::setDegreePalette(s, degreeEntry.getText().toStdString(), error)) {
-        processor.setStatus("Use increasing degrees starting at 0, below the octave division. Empty means all degrees.");
+        processor.setStatus("Use increasing degrees starting at 0, below the octave division, or note names that "
+                            "include the tonic. Empty means all degrees.");
         refresh();
         return;
     }
@@ -2325,12 +2247,12 @@ void Editor::refresh() {
             shownHarmony = currentHarmony;
         }
         snap.setEnabled(true);
-        snap.setTooltip(tunedPage ? "Fit melody pitches to the selected scale of this tuning during playback and "
-                                    "export, also after moving the phrase with keys 60 and up. Turn off to hear "
-                                    "the phrase's original degrees."
-                                  : "Fit melody pitches to the selected scale during playback and export, keeping "
-                                    "microtonal offsets. This can change borrowed chord tones. Turn off to hear "
-                                    "the generator's original pitches.");
+        snap.setTooltip(tr(tunedPage ? "Fit melody pitches to the selected scale of this tuning during playback "
+                                       "and export, also after moving the phrase with keys 60 and up. Turn off to "
+                                       "hear the phrase's original degrees."
+                                     : "Fit melody pitches to the selected scale during playback and export, "
+                                       "keeping microtonal offsets. This can change borrowed chord tones. Turn off "
+                                       "to hear the generator's original pitches."));
         shownRevision = version;
         shownSlot = slot;
         resized();
@@ -2514,6 +2436,7 @@ void Editor::advanceVisuals() {
     if (showingAudible)
         beat = std::fmod(std::max(0.0, beat), processor.displayedClip().length);
     roll.setPlayhead(showingAudible ? beat : -1);
+    roll.setTransposition(processor.liveTransposition());
     roll.setActivity(selectedTrack > 0 || processor.audibleChords() || processor.isCompositionPlaying()
                          ? GeneticVSTComposerJUCEAudioProcessor::VisualState{} : state,
                      showingAudible, animate, elapsed);

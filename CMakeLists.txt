@@ -119,6 +119,7 @@ target_sources(GeneticComposer PRIVATE
     "${SOURCE_DIR}/ComposerTheme.cpp" "${SOURCE_DIR}/ComposerTheme.h"
     "${SOURCE_DIR}/ChordComposerPanel.cpp" "${SOURCE_DIR}/ChordComposerPanel.h"
     "${SOURCE_DIR}/MicrotonalChordPanel.cpp" "${SOURCE_DIR}/MicrotonalChordPanel.h"
+    "${SOURCE_DIR}/ScaleControls.cpp" "${SOURCE_DIR}/ScaleControls.h"
     "${SOURCE_DIR}/ActivityDisplay.cpp" "${SOURCE_DIR}/ActivityDisplay.h"
     "${SOURCE_DIR}/InterfaceText.cpp" "${SOURCE_DIR}/InterfaceText.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/libs/reverb-core/src/Fdn.cpp")

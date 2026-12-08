@@ -1,11 +1,14 @@
 #include "PitchTheory.h"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <numeric>
 #include <set>
 #include <sstream>
+#include <string_view>
 
 namespace pitch {
 namespace {
@@ -129,6 +132,36 @@ const std::vector<WesternSpelling>& westernSpellings() {
         {15, "Phrygian dominant", n({{0, 0}, {1, -1}, {2, 0}, {3, 0}, {4, 0}, {5, -1}, {6, -1}})},
     };
     return scales;
+}
+// Major and minor with just thirds and sixths (5/4, 6/5, 5/3, 8/5, 15/8, 9/5) in ups and downs.
+// They differ from the chain-of-fifths spellings only where the tuning splits the syntonic comma.
+const std::vector<WesternSpelling>& fiveLimitSpellings() {
+    auto n = [](std::initializer_list<Spelling> notes) { return std::vector<Spelling>(notes); };
+    static const std::vector<WesternSpelling> scales{
+        {0, "Major (5-limit)", n({{0, 0, 0}, {1, 0, 0}, {2, 0, -1}, {3, 0, 0}, {4, 0, 0}, {5, 0, -1}, {6, 0, -1}})},
+        {1, "Natural minor (5-limit)", n({{0, 0, 0}, {1, 0, 0}, {2, -1, 1}, {3, 0, 0}, {4, 0, 0}, {5, -1, 1}, {6, -1, 1}})},
+        {6, "Harmonic minor (5-limit)", n({{0, 0, 0}, {1, 0, 0}, {2, -1, 1}, {3, 0, 0}, {4, 0, 0}, {5, -1, 1}, {6, 0, -1}})},
+    };
+    return scales;
+}
+// The spelled notes of a Western or 5-limit catalog scale on C; nullptr for other scales.
+const WesternSpelling* spellingOf(const std::string& id) {
+    for (const auto* list : {&westernSpellings(), &fiveLimitSpellings()})
+        for (const auto& w : *list)
+            if (id == (list == &westernSpellings() ? "western:" : "western5:") + std::to_string(w.engineScale))
+                return w.notes.empty() ? nullptr : &w;
+    return nullptr;
+}
+// True where 5/4 is a step below the Pythagorean third and 4:5:6 is within the chord tolerance
+// (22-, 41-, 53-, 65-, 72-EDO); elsewhere the 5-limit scales equal the Western ones or do not exist.
+bool splitsComma(int divisions) {
+    const int major = mod(4 * fifthSteps(divisions), divisions);
+    if (mappedSteps(divisions, 5, 4) != major - 1)
+        return false;
+    for (const auto& shape : chordShapes(edo(divisions), 0))
+        if (std::string_view(chordTemplates()[size_t(shape.type)].id) == "maj")
+            return true;
+    return false;
 }
 std::vector<int> westernDegrees(int divisions, const WesternSpelling& scale) {
     std::vector<int> degrees;
@@ -399,6 +432,15 @@ std::vector<Scale> scaleCatalog(const Tuning& t) {
             s.degrees = westernDegrees(n, w);
             add(std::move(s));
         }
+    if (!t.rational && hasDiatonicFifth(n) && splitsComma(n))
+        for (const auto& w : fiveLimitSpellings()) {
+            Scale s;
+            s.id = "western5:" + std::to_string(w.engineScale);
+            s.name = w.name;
+            s.group = ScaleGroup::western;
+            s.degrees = westernDegrees(n, w);
+            add(std::move(s));
+        }
     if (!t.rational) {
         const auto families = mosFamilies(t);
         int kept = 0;
@@ -413,6 +455,20 @@ std::vector<Scale> scaleCatalog(const Tuning& t) {
             }
             kept += !f.fifths && catalog.size() > before;
         }
+        // The earlier "5 / 7 degrees from fifths" palettes stay available where the chain of the
+        // nearest fifth is no MOS above: three step sizes in 13- and 18-EDO, equal steps in 10-EDO.
+        const int fifth = int(std::lround(n * std::log2(1.5)));
+        for (int tones : {5, 7})
+            if (n / std::gcd(n, fifth) >= tones) {
+                Scale s;
+                s.id = "fifths:" + std::to_string(tones);
+                s.name = tones == 5 ? "5 degrees from fifths" : "7 degrees from fifths";
+                s.group = ScaleGroup::fifths;
+                for (int i = 0; i < tones; ++i)
+                    s.degrees.push_back(mod((i - (tones == 7)) * fifth, n));
+                std::sort(s.degrees.begin(), s.degrees.end());
+                add(std::move(s));
+            }
     }
     Scale harmonic;
     harmonic.id = "harmonic";
@@ -481,6 +537,90 @@ std::string noteName(const Tuning& t, double baseHz, int degree, int tonic, bool
     if (withOctave)
         text += std::to_string(octave + floorDiv(zero + degree - spelledSteps(t.divisions, s), t.divisions));
     return text;
+}
+std::string scaleNoteName(const Tuning& t, double baseHz, int degree, int tonic, const Scale& scale,
+                          bool withOctave) {
+    const auto* spelled = hasNoteNames(t) ? spellingOf(scale.id) : nullptr;
+    const int n = t.divisions;
+    if (!spelled || spelled->notes.size() != scale.degrees.size())
+        return noteName(t, baseHz, degree, tonic, withOctave);
+    const auto found = std::find(scale.degrees.begin(), scale.degrees.end(), mod(degree - tonic, n));
+    if (found == scale.degrees.end())
+        return noteName(t, baseHz, degree, tonic, withOctave);
+    // The tonic's spelling plus the scale note's interval above C, on the chain of fifths.
+    const auto root = tonicSpelling(t, baseHz, tonic);
+    const auto& interval = spelled->notes[size_t(found - scale.degrees.begin())];
+    const int fifths = fifthsOf(root) + fifthsOf(interval);
+    Spelling s;
+    s.ups = root.ups + interval.ups;
+    s.sharps = floorDiv(fifths + 1, 7);
+    for (int letter = 0; letter < 7; ++letter)
+        if (letterFifths[letter] == fifths - 7 * s.sharps)
+            s.letter = letter;
+    if (std::abs(s.sharps) > 2 || std::abs(s.ups) > 2)
+        return noteName(t, baseHz, degree, tonic, withOctave);
+    int zero = 0, octave = 0;
+    anchor(t, baseHz, zero, octave);
+    auto text = spellingText(s);
+    if (withOctave)
+        text += std::to_string(octave + floorDiv(zero + degree - spelledSteps(n, s), n));
+    return text;
+}
+std::optional<int> degreeOfName(const Tuning& t, double baseHz, const std::string& name) {
+    if (!valid(t) || name.empty())
+        return std::nullopt;
+    if (t.rational) {
+        for (int d = 0; d < t.divisions; ++d) {
+            const auto& r = t.ratios[size_t(d)];
+            if (name == std::to_string(r.numerator) + "/" + std::to_string(r.denominator))
+                return d;
+        }
+        return std::nullopt;
+    }
+    if (!hasNoteNames(t))
+        return std::nullopt;
+    // [^ or v]* letter [# or b]* [octave]; # and b also as the Unicode signs.
+    size_t i = 0;
+    Spelling s;
+    while (i < name.size() && (name[i] == '^' || name[i] == 'v'))
+        s.ups += name[i++] == '^' ? 1 : -1;
+    if (i == name.size())
+        return std::nullopt;
+    const char letter = char(std::toupper(static_cast<unsigned char>(name[i++])));
+    const char* at = std::strchr(letterNames, letter);
+    if (!at || letter == 0)
+        return std::nullopt;
+    s.letter = int(at - letterNames);
+    for (;;) {
+        if (i < name.size() && name[i] == '#')
+            ++s.sharps, ++i;
+        else if (i < name.size() && name[i] == 'b')
+            --s.sharps, ++i;
+        else if (name.compare(i, 3, "\xe2\x99\xaf") == 0)
+            ++s.sharps, i += 3;
+        else if (name.compare(i, 3, "\xe2\x99\xad") == 0)
+            --s.sharps, i += 3;
+        else
+            break;
+    }
+    if (std::abs(s.sharps) > 2 || std::abs(s.ups) > 2 || (s.sharps != 0 && sharpSteps(t.divisions) == 0))
+        return std::nullopt;
+    int zero = 0, octave = 0;
+    anchor(t, baseHz, zero, octave);
+    const int steps = spelledSteps(t.divisions, s);
+    if (i == name.size())
+        return mod(steps - zero, t.divisions);
+    // With an octave number: the absolute degree, which must exist.
+    int written = 0;
+    for (; i < name.size(); ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(name[i])) || written > 20)
+            return std::nullopt;
+        written = written * 10 + (name[i] - '0');
+    }
+    const int degree = steps - zero + (written - octave) * t.divisions;
+    if (degree < 0)
+        return std::nullopt;
+    return degree;
 }
 std::string intervalName(const Tuning& t, int steps) {
     if (!hasNoteNames(t))

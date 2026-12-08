@@ -80,6 +80,7 @@ const Entry exact[]{
     // One bank of tuning systems (docs/TUNING_SYSTEMS_PLAN_PL.md).
     {"Other tunings...", "Inne stroje..."},
     {"DEGREES", "STOPNIE"},
+    {"KEYS", "KLAWISZE"},
     {"ratios", "proporcji"},
     {"Swap", "Zamień"},
     {"Delete", "Usuń"},
@@ -123,6 +124,17 @@ const Entry exact[]{
      "and the harmonic series. Applies to the next search; custom degrees are entered on the Tuning / MIDI page.",
      "Skale tego stroju: skale zachodnie tam, gdzie strój ma nazwy literowe, skale o dwóch wielkościach kroku "
      "(MOS) i szereg harmoniczny. Dotyczy następnej generacji; własne stopnie wpisuje się w panelu Strój / MIDI."},
+    {"Choose a tonic of this tuning.", "Wybierz tonikę z tego stroju."},
+    {"This tuning has no such scale.", "Ten strój nie ma takiej skali."},
+    {"Fit melody pitches to the selected scale of this tuning during playback and export, also after moving the "
+     "phrase with keys 60 and up. Turn off to hear the phrase's original degrees.",
+     "Dopasowuje wysokości melodii do wybranej skali tego stroju przy odtwarzaniu i eksporcie, także po "
+     "przesunięciu frazy klawiszami od 60 w górę. Wyłącz, aby usłyszeć oryginalne stopnie frazy."},
+    {"Fit melody pitches to the selected scale during playback and export, keeping microtonal offsets. This can "
+     "change borrowed chord tones. Turn off to hear the generator's original pitches.",
+     "Dopasowuje wysokości melodii do wybranej skali przy odtwarzaniu i eksporcie, zachowując mikrotonowe "
+     "odchylenia. Może zmienić zapożyczone dźwięki akordów. Wyłącz, aby usłyszeć oryginalne wysokości z "
+     "generatora."},
     {"Pitch range of the next search, in octaves above the base pitch.",
      "Zakres wysokości następnego generowania, w oktawach nad podstawą."},
     {"Frequency of degree 0. Existing phrases keep their own base pitch.",
@@ -172,10 +184,14 @@ const Entry exact[]{
      "Melodia chętniej przechodzi na sąsiedni stopień palety. Akordy dobierają dźwięki co drugi stopień."},
     {"Harmonic series favours intervals and chord tones near the overtones of a shared fundamental.",
      "Generator szuka dźwięków bliskich alikwotom wspólnego tonu podstawowego."},
-    {"Degree numbers above the tonic within an octave, starting at 0. Example in 19-EDO: 0 3 6 8 11 14 17. Empty "
-     "uses the complete pitch space. Applies to the next search; locked notes retain their pitches.",
-     "Numery stopni nad toniką w obrębie oktawy, od 0. Przykład w 19-EDO: 0 3 6 8 11 14 17. Puste pole używa "
-     "całego stroju. Dotyczy następnej generacji; blokady zachowują wysokości."},
+    {"Degree numbers above the tonic within an octave, starting at 0, or note names. Example in 19-EDO: "
+     "0 3 6 8 11 14 17, or C D E F G A B. Empty uses the complete pitch space. Applies to the next search; locked "
+     "notes retain their pitches.",
+     "Numery stopni nad toniką w obrębie oktawy, od 0, albo nazwy nut. Przykład w 19-EDO: 0 3 6 8 11 14 17 albo "
+     "C D E F G A B. Puste pole używa całego stroju. Dotyczy następnej generacji; blokady zachowują wysokości."},
+    {"Major (5-limit)", "Durowa 5-limitowa"},
+    {"Natural minor (5-limit)", "Molowa naturalna 5-limitowa"},
+    {"Harmonic minor (5-limit)", "Molowa harmoniczna 5-limitowa"},
     {"2-72 increasing fractions from 1/1 to below 2/1. The octave repeats automatically.",
      "Od 2 do 72 rosnących ułamków od 1/1 do wartości poniżej 2/1. Oktawa powtarza się automatycznie."},
     {"Reward proximity to simple frequency ratios. A harmonic-timbre heuristic, not a universal measure of beauty.",
@@ -183,8 +199,10 @@ const Entry exact[]{
      "uniwersalna miara piękna."},
     {"Invalid ratios: start at 1/1; use increasing fractions below 2/1.",
      "Błędne proporcje: zacznij od 1/1; ułamki muszą rosnąć i być mniejsze od 2/1."},
-    {"Use increasing degrees starting at 0, below the octave division. Empty means all degrees.",
-     "Wpisz rosnące stopnie od 0 do wartości mniejszej niż podział oktawy. Puste pole: wszystkie."},
+    {"Use increasing degrees starting at 0, below the octave division, or note names that include the tonic. "
+     "Empty means all degrees.",
+     "Wpisz rosnące stopnie od 0 do wartości mniejszej niż podział oktawy albo nazwy nut razem z toniką. "
+     "Puste pole: wszystkie."},
     {"Unpin a variation without locked notes to receive the copy.",
      "Odepnij wariant bez zablokowanych nut, aby przyjął kopię."},
     {"Generate a microtonal sequence first.", "Najpierw wygeneruj sekwencję w tym stroju."},

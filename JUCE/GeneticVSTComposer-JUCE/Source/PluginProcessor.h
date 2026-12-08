@@ -157,6 +157,8 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
         return setMicrotonalSettings(next);
     }
     // The settings the module composes with: its pitch settings over the shared parameters.
+    // The live transposition from keys 60 and up (D7): steps of the playing phrase's tuning.
+    int liveTransposition() const noexcept { return shownTranspose.load(std::memory_order_relaxed); }
     microtonal::Settings microtonalSettings() const {
         std::lock_guard<std::mutex> lock(documentMutex);
         return microSettingsLocked();
@@ -664,6 +666,7 @@ class GeneticVSTComposerJUCEAudioProcessor : public juce::AudioProcessor, privat
     int pendingDraftSlot = -1, audioDraftSlot = -1;
     uint64_t pendingRevision = 1, audioRevision = 0;
     int audioSelection = -1, nextNote = 0, trigger = -1, transpose = 0;
+    std::atomic<int> shownTranspose{0};
     bool audioCompare = false, audioDraftActive = false, loopBoundary = false;
     bool audioChordPreview = false;
     bool wasPlaying = false, wasHostPlaying = false, hadHostPpq = false, lastFollow = false;

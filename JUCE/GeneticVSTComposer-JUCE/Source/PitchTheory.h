@@ -22,9 +22,10 @@ int sharpSteps(int divisions);
 int mappedSteps(int divisions, int numerator, int denominator);
 
 // ---- Scales (D9). Degrees are octave-relative steps from the tonic, ascending, starting at 0.
-enum class ScaleGroup { western, mos, harmonic, all };
+// fifths: a chain of 5 or 7 fifths that is no MOS of the catalog (13-EDO, or 5-EDO inside 10-EDO).
+enum class ScaleGroup { western, mos, fifths, harmonic, all };
 struct Scale {
-    std::string id;     // "western:6", "mos:31:18:7:1", "harmonic", "all"
+    std::string id;     // "western:6", "western5:0", "mos:31:18:7:1", "fifths:7", "harmonic", "all"
     std::string family; // MOS: "5L 2s"; otherwise empty
     std::string name;   // English name before translation, e.g. "Harmonic minor", "Oneirotonic"
     std::string pattern;// step sizes as L and s for MOS, e.g. "LLLsLLs"; otherwise empty
@@ -54,6 +55,14 @@ bool hasNoteNames(const Tuning&);
 // Name of a degree, e.g. "vE4", "C#3" or "^C3". Without letters: the degree number for EDOs and
 // the ratio to degree 0 for ratio tunings. The tonic selects the enharmonic spelling.
 std::string noteName(const Tuning&, double baseHz, int degree, int tonic = 0, bool withOctave = true);
+// The name of a degree spelled by a Western or 5-limit scale of the catalog: C Phrygian has Db,
+// not C#. Degrees outside the scale, and other scales, are named as noteName does.
+std::string scaleNoteName(const Tuning&, double baseHz, int degree, int tonic, const Scale&,
+                          bool withOctave = true);
+// The degree a written name stands for: "vE", "C#", "^^Bb" give the degree class (0 to n-1) above
+// degree 0; "vE3" with an octave gives the absolute degree. Ratio tunings accept their ratios
+// ("5/4"). Empty if the name does not belong to the tuning.
+std::optional<int> degreeOfName(const Tuning&, double baseHz, const std::string& name);
 // The name of an interval of `steps` steps in an EDO with letter names, e.g. "P5", "vM3", "^m3",
 // or "" when the tuning has no letter names.
 std::string intervalName(const Tuning&, int steps);

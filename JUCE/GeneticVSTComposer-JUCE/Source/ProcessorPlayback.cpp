@@ -773,6 +773,7 @@ void Processor::processBlock(juce::AudioBuffer<float>& audio, juce::MidiBuffer& 
         const int addedChannels = channels & ~reservedLayerChannels;
         reservedLayerChannels = channels;
         const bool retune = run && (clip.riffKey >= 0 || channels != 0) && priorTranspose != transpose;
+        shownTranspose.store(transpose, std::memory_order_relaxed);
         if (retune) {
             allOff(sample, outputMidi);
             nextNote = 0;

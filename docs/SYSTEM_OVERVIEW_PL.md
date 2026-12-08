@@ -445,9 +445,19 @@ Eksport kompozycji zapisuje plik MIDI typu 1 z osobnymi ścieżkami melodii i ak
 
 ## 12. Komponowanie w innych strojach
 
-Menu **System** wybiera strój następnego generowania. Bank 12 wariantów jest jeden, a każdy wariant pamięta strój, w którym powstał. W innym stroju karty Melody i Chords zostają, a moduł mikrotonowy dostarcza im własne ustawienia wysokości: strój, podstawę, oktawy, paletę stopni, regułę melodii i harmonii oraz konsonans. Charakter, rytm, długość, metrum, tempo, wyjście MIDI i budżet wyszukiwania to wspólne, automatyzowalne parametry. Karta Chords w innym stroju ma własne akordy i odsłuch duetu. Moduł nie używa nazw nut ani skal dur/moll. Jedna historia Undo obejmuje cały dokument.
+Menu **System** wybiera strój następnego generowania. Bank 12 wariantów jest jeden, a każdy wariant pamięta strój, w którym powstał. W innym stroju karty Melody i Chords zostają, a moduł ogólny dostarcza im własne ustawienia wysokości: strój, podstawę, oktawy, tonikę, skalę, regułę melodii i harmonii oraz konsonans. Charakter, rytm, długość, metrum, tempo, wyjście MIDI i budżet wyszukiwania to wspólne, automatyzowalne parametry. Karta Chords w innym stroju ma własne akordy i odsłuch duetu. Jedna historia Undo obejmuje cały dokument.
 
-![Karta Melody w 19-EDO z wybranymi siedmioma stopniami](../images/ui-microtonal-controls.png)
+**Tonika, skale i nazwy.** Teorię stroju liczy `PitchTheory` (bez JUCE):
+
+- **katalog skal** powstaje ze stroju: skale zachodnie zapisane literami w każdym EDO z kwintą diatoniczną (zapis wyznacza stopnie, więc moll harmoniczna jest średniotonowa w 31-EDO i superpitagorejska w 22-EDO), durowa i molowe 5-limitowe z czystymi tercjami w 22-, 41- i 53-EDO, skale MOS (łańcuch jednego generatora o dwóch wielkościach kroku, np. pajara, porcupine), szereg harmoniczny i wszystkie stopnie;
+- **tonika** to dowolny stopień, a skala jest paletą stopni nad toniką; własne stopnie wpisuje się numerami albo nazwami nut;
+- **nazwy nut** w zapisie ups-and-downs: litery i znaki chromatyczne z łańcucha kwint, a ^ i v podwyższają i obniżają o jeden krok stroju (vE w 53-EDO to 5/4 nad C). Nazwy służą tylko do wyświetlania i wpisywania; nuty zapisują stopnie.
+
+Zmiana stroju zachowuje skalę, jeśli nowy strój ją ma, a tonika przechodzi na najbliższy stopień.
+
+![Karta Melody w 31-EDO: d-moll naturalna w regule Skala i tonika, z nazwami nut](../images/ui-microtonal-controls.png)
+
+![Karta Chords w 31-EDO: D-dur, nazwane akordy i rodzaje akordów stroju](../images/ui-tuned-chords.png)
 
 **Reprezentacja wysokości.** Nuty są zapisane jako **stopnie** stroju:
 
@@ -475,7 +485,9 @@ exp(−½ × (błąd_w_centach / 35)²) / (1 + log2(p × q))
 
 Licznik to tolerancja ok. 35 centów, a mianownik to kara za złożoność ułamka, inspirowana miarą Tenneya. Proste proporcje (3/2, 5/4) wygrywają ze złożonymi. 75% wagi mają kolejne interwały melodii (z pętlą), a 25% relacja do dźwięku bazowego. Pozostałe składniki zapobiegają degeneracji, bo sama afiniczność najchętniej powtarzałaby jeden dźwięk.
 
-**Akordy mikrotonowe** (2–6 głosów) są szukane osobnym algorytmem genetycznym, który ocenia rzeczywiste proporcje między wszystkimi parami jednocześnie brzmiących głosów, ruch głosów, rejestr i rozstaw. Nie używa żadnych szablonów triad 12-TET.
+Powyższy wzór dotyczy reguły **Proste proporcje**. Reguła **Skala i tonika**, domyślna w nowych sesjach, daje frazie środek tonalny. Jej harmoniczność to średnia ważona czterech części: konsonansu mierzonego entropią harmoniczną, hierarchii (stabilność stopnia nad toniką, mocne części taktu z wagą 1, słabe z wagą 0,25), ruchu po skali i, gdy grają akordy, dźwięków akordu. Zamknięcie nagradza koniec na tonice.
+
+**Akordy mikrotonowe** (2–6 głosów) są szukane osobnym algorytmem genetycznym. W starszych regułach ocenia on rzeczywiste proporcje między wszystkimi parami jednocześnie brzmiących głosów, ruch głosów, rejestr i rozstaw, bez szablonów akordów. W regule Skala i tonika każdy akord jest szablonem, który strój przybliża z błędem do 20 centów na każdym interwale: durowy 4:5:6, molowy, septymowy 4:5:6:7, wielki i mały septymowy, subminorowy, supermajorowy, neutralny, sus4 i sus2. Prymy leżą na stopniach skali, a Kolor przesuwa wybór od zwykłych akordów durowych i molowych w stronę septymowych i innych barw. Przy dwóch głosach albo gdy skala ma za mało takich akordów, akordy powstają z co drugiego stopnia skali. Wykres podpisuje akordy (C, Dm, vE7, Dsub), a karta wymienia rodzaje akordów stroju z błędem w centach.
 
 Twórcy zaznaczają uczciwie, że proste proporcje to użyteczna heurystyka dla dźwięków harmonicznych, ale nie uniwersalna miara piękna. Barwa i kontekst mają znaczenie (zob. Harrison i in., *Nature Communications*, 2024).
 

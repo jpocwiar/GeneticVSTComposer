@@ -3,6 +3,7 @@
 #include "EditorFormat.h"
 #include "InterfaceText.h"
 #include "PluginEditor.h"
+#include "ScaleControls.h"
 #include <cmath>
 
 using namespace palette;
@@ -19,7 +20,7 @@ struct MicrotonalChordPanel::Impl {
     microtonal::Settings settings;
     microtonal::Clip clip;
     GeneticVSTComposerJUCEAudioProcessor::MicrotonalWorkspace workspace;
-    juce::ComboBox system, grammar, palettePreset;
+    juce::ComboBox system, grammar, tonic, scale;
     juce::ComboBox bars, meter, grid, grouping, chordLength, chordRhythm, chordShape, voicing;
     juce::TextEditor ratios, degreePalette;
     juce::TextButton applyRatios, applyDegrees, exportFile, exportPair;
@@ -27,7 +28,7 @@ struct MicrotonalChordPanel::Impl {
     juce::Slider divisions, base, octaves, beats, originality, colour, brightness, chordVoices;
     juce::ToggleButton resolve, hostMeter, midiPads;
     TransportButton play, together;
-    juce::Label title, subtitle, info, stats, feedback, pairHint;
+    juce::Label title, subtitle, info, stats, feedback, pairHint, chordTypes;
     juce::Result pairAvailability = juce::Result::ok();
     std::unique_ptr<juce::FileChooser> chooser;
     std::vector<juce::File> temporaryFiles;
@@ -35,6 +36,11 @@ struct MicrotonalChordPanel::Impl {
     // next search stack every other scale degree instead.
     std::vector<pitch::ChordLabel> labels;
     bool stacked = false;
+    // The Tonic and Scale lists of the tuning they were filled for (D9, D10).
+    std::vector<std::string> scaleIds;
+    pitch::Tuning shownTuning;
+    double shownBase = -1;
+    int shownLanguage = -1;
     bool updating = false;
     int language = -1;
     uint64_t revision = 0;
@@ -75,15 +81,42 @@ struct MicrotonalChordPanel::Impl {
             const int highest = top();
             const float lane = area.getHeight() / (highest + 1);
             const int stride = std::max(1, int(std::ceil(12.0f / lane)));
+            // Rows are named where the tuning has letter names (D11), from the tonic of the next
+            // search when the chords share its tuning. The rows of its scale are named when its
+            // smallest step leaves room; otherwise every stride-th row, away from the tonic rows.
+            const auto& tuning = impl.clip.tuning;
+            const int n = tuning.divisions;
+            const bool named = pitch::hasNoteNames(tuning);
+            const bool own = pitch::sameTuning(tuning, impl.settings.tuning);
+            const int tonic = named && own ? impl.settings.tonic : 0;
+            std::vector<bool> scaleRow(size_t(n), false);
+            int scaleStep = 0;
+            if (named && own && impl.settings.paletteCount > 0) {
+                const auto* degrees = impl.settings.palette.data();
+                const int count = impl.settings.paletteCount;
+                scaleStep = n - degrees[count - 1];
+                for (int i = 0; i < count; ++i) {
+                    scaleRow[size_t(degrees[i] % n)] = true;
+                    if (i > 0)
+                        scaleStep = std::min(scaleStep, degrees[i] - degrees[i - 1]);
+                }
+            }
+            const bool byScale = scaleStep > 0 && lane * float(scaleStep) >= 12.0f;
             g.setFont(font(10));
             for (int d = 0; d <= highest; ++d) {
                 const float y = area.getBottom() - (d + 1) * lane;
-                const bool octave = d % impl.clip.tuning.divisions == 0;
-                g.setColour(octave ? violet.withAlpha(0.22f) : line.withAlpha(0.35f));
+                const int above = ((d - tonic) % n + n) % n;
+                const bool home = above == 0;
+                g.setColour(home ? violet.withAlpha(0.22f) : line.withAlpha(0.35f));
                 g.drawHorizontalLine(int(y), area.getX(), area.getRight());
-                if (d % stride == 0 || octave) {
-                    g.setColour(octave ? violet : muted);
-                    g.drawText(juce::String(d), 6, int(y - 3), 46, 13, juce::Justification::centredRight);
+                const bool shown = byScale ? scaleRow[size_t(above)]
+                                           : home || (d % stride == 0 && std::min(above, n - above) >= stride);
+                if (shown) {
+                    g.setColour(home ? violet : muted);
+                    const auto name = named ? juce::String::fromUTF8(
+                                                  pitch::noteName(tuning, impl.clip.baseHz, d, tonic, true).c_str())
+                                            : juce::String(d);
+                    g.drawText(name, 6, int(y - 3), 46, 13, juce::Justification::centredRight);
                 }
             }
             const double bar = impl.clip.numerator * 4.0 / impl.clip.denominator;
@@ -180,7 +213,8 @@ struct MicrotonalChordPanel::Impl {
     explicit Impl(MicrotonalChordPanel& o, GeneticVSTComposerJUCEAudioProcessor& p) : owner(o), processor(p) {
         add(system, "microtonalSystem");
         add(grammar, "microtonalGrammar");
-        add(palettePreset, "microtonalPalettePreset");
+        add(tonic, "microtonalTonic");
+        add(scale, "microtonalScale");
         add(ratios, "microtonalRatios");
         add(applyRatios, "applyMicrotonalRatios");
         add(degreePalette, "microtonalDegreePalette");
@@ -205,7 +239,7 @@ struct MicrotonalChordPanel::Impl {
         add(exportPair, "exportMicrotonalPair");
         add(roll, "microtonalDegreeRoll");
         add(midiPads, "microtonalMidiPads");
-        for (auto* l : {&title, &subtitle, &info, &stats, &feedback, &pairHint}) {
+        for (auto* l : {&title, &subtitle, &info, &stats, &feedback, &pairHint, &chordTypes}) {
             owner.addAndMakeVisible(*l);
             l->setColour(juce::Label::textColourId, muted);
             l->setFont(font(12));
@@ -215,6 +249,9 @@ struct MicrotonalChordPanel::Impl {
         feedback.setComponentID("microtonalFeedback");
         feedback.setFont(font(11));
         pairHint.setComponentID("microtonalPairHint");
+        chordTypes.setComponentID("microtonalChordTypes");
+        chordTypes.setFont(font(11));
+        chordTypes.setMinimumHorizontalScale(0.75f);
         ratios.setMultiLine(false);
         ratios.setText("1/1 9/8 7/6 5/4 4/3 3/2 7/4");
         ratios.onReturnKey = [this] { apply(); };
@@ -320,31 +357,37 @@ struct MicrotonalChordPanel::Impl {
             const auto previousTuning = settings.tuning;
             if (previousTuning.rational && id != customRatios)
                 ratios.setText(juce::String(microtonal::ratioText(previousTuning)), false);
+            // Starting points bring their own palette on degree 0, as on the Melody page.
             if (id == diatonic19 || id == overtone31) {
                 settings.tuning = pitch::edo(id == diatonic19 ? 19 : 31);
                 settings.grammar = id == diatonic19 ? microtonal::PitchGrammar::scaleSteps
                                                     : microtonal::PitchGrammar::harmonicSeries;
                 settings.paletteCount = 0;
+                settings.tonic = 0;
                 std::string error;
                 if (id == diatonic19)
                     microtonal::setGeneratedPalette(settings, 7, error);
             } else if (id == justDiatonic || id == harmonicSeventh) {
                 ratios.setText(id == justDiatonic ? "1/1 9/8 5/4 4/3 3/2 5/3 15/8" : "1/1 5/4 3/2 7/4");
                 settings.paletteCount = 0;
+                settings.tonic = 0;
                 settings.grammar = id == justDiatonic ? microtonal::PitchGrammar::scaleSteps
                                                       : microtonal::PitchGrammar::harmonicSeries;
-                apply();
+                apply(true);
                 return;
-            } else if (id >= 2 && id <= 72) {
-                settings.tuning = pitch::edo(id);
-            } else if (id == customEdo) {
-                settings.tuning.rational = false;
             } else if (id == customRatios) {
                 apply();
                 return;
+            } else if (id == customEdo) {
+                if (!previousTuning.rational) {
+                    sync();
+                    return;
+                }
+                scalecontrols::retune(settings, pitch::edo(previousTuning.divisions), scaleId());
+            } else if (id >= 2 && id <= 72) {
+                if (!microtonal::sameTuning(previousTuning, pitch::edo(id)))
+                    scalecontrols::retune(settings, pitch::edo(id), scaleId());
             }
-            if (id != diatonic19 && !microtonal::sameTuning(previousTuning, settings.tuning))
-                settings.paletteCount = 0;
             commit(false);
             sync();
         };
@@ -355,17 +398,14 @@ struct MicrotonalChordPanel::Impl {
                 sync();
             }
         };
-        palettePreset.onChange = [this] {
-            if (updating)
-                return;
-            const int id = palettePreset.getSelectedId();
-            std::string error;
-            if (id == 1)
-                settings.paletteCount = 0;
-            else if (!microtonal::setGeneratedPalette(settings, id, error))
-                return;
-            commit(false);
-            sync();
+        tonic.onChange = [this] {
+            if (!updating && tonic.getSelectedId() >= 1)
+                chooseScale(scaleId(), tonic.getSelectedId() - 1);
+        };
+        scale.onChange = [this] {
+            const int item = scale.getSelectedId();
+            if (!updating && item >= 1 && item <= int(scaleIds.size()))
+                chooseScale(scaleIds[size_t(item - 1)], settings.tonic);
         };
         sync();
     }
@@ -409,11 +449,8 @@ struct MicrotonalChordPanel::Impl {
         if (updating)
             return true;
         if (readControls) {
-            if (!settings.tuning.rational)
-                settings.tuning.divisions = int(divisions.getValue());
-            if (settings.paletteCount &&
-                settings.palette[size_t(settings.paletteCount - 1)] >= settings.tuning.divisions)
-                settings.paletteCount = 0;
+            if (!settings.tuning.rational && int(divisions.getValue()) != settings.tuning.divisions)
+                scalecontrols::retune(settings, pitch::edo(int(divisions.getValue())), scaleId());
             settings.baseHz = base.getValue();
             settings.octaves = int(octaves.getValue());
             settings.beats = beats.getValue();
@@ -451,8 +488,10 @@ struct MicrotonalChordPanel::Impl {
         auto next = settings;
         std::string error;
         if (!microtonal::setDegreePalette(next, degreePalette.getText().toStdString(), error)) {
-            feedback.setText(tr("Use increasing degrees starting at 0, below the octave division. Empty means all degrees.",
-                                "Wpisz rosnące stopnie od 0 do wartości mniejszej niż podział oktawy. Puste pole: wszystkie."),
+            feedback.setText(tr("Use increasing degrees starting at 0, below the octave division, or note names that "
+                                "include the tonic. Empty means all degrees.",
+                                "Wpisz rosnące stopnie od 0 do wartości mniejszej niż podział oktawy albo nazwy nut "
+                                "razem z toniką. Puste pole: wszystkie."),
                              juce::dontSendNotification);
             return;
         }
@@ -465,7 +504,14 @@ struct MicrotonalChordPanel::Impl {
         } else
             feedback.setText(interfaceText(result.getErrorMessage(), language), juce::dontSendNotification);
     }
-    void apply() {
+    std::string scaleId() const { return scalecontrols::scaleIdOf(settings, processor.microtonalScale()); }
+    void chooseScale(const std::string& id, int degree) {
+        const auto result = processor.setMicrotonalScale(id, degree);
+        if (result.failed())
+            feedback.setText(interfaceText(result.getErrorMessage(), language), juce::dontSendNotification);
+        sync();
+    }
+    void apply(bool startingPoint = false) {
         auto t = settings.tuning;
         std::string error;
         if (!microtonal::parseRatios(ratios.getText().toStdString(), t, error)) {
@@ -478,9 +524,10 @@ struct MicrotonalChordPanel::Impl {
             system.setSelectedId(id, juce::dontSendNotification);
             return;
         }
-        if (!microtonal::sameTuning(settings.tuning, t))
-            settings.paletteCount = 0;
-        settings.tuning = t;
+        if (startingPoint)
+            settings.tuning = t;
+        else if (!microtonal::sameTuning(settings.tuning, t))
+            scalecontrols::retune(settings, t, scaleId());
         commit(false);
         feedback.setText({}, juce::dontSendNotification);
         sync();
@@ -519,6 +566,31 @@ struct MicrotonalChordPanel::Impl {
                          juce::String(match.errorCents, 2) + " c)" + chord,
                      juce::dontSendNotification);
     }
+    void showChordTypes() {
+        std::vector<double> error(pitch::chordTemplates().size(), -1.0);
+        const int roots = settings.tuning.rational ? settings.tuning.divisions : 1;
+        for (int root = 0; root < roots; ++root)
+            for (const auto& shape : pitch::chordShapes(settings.tuning, root))
+                if (error[size_t(shape.type)] < 0 || shape.errorCents < error[size_t(shape.type)])
+                    error[size_t(shape.type)] = shape.errorCents;
+        juce::String text, tip;
+        for (size_t type = 1; type < error.size(); ++type)
+            if (error[type] >= 0) {
+                const auto cents = juce::String(error[type], 1) + " c";
+                text << (text.isEmpty() ? "" : "   ") << pitch::chordTemplates()[type].id << " " << cents;
+                tip << (tip.isEmpty() ? "" : "\n") << chordTypeName(int(type)) << ": " << cents;
+            }
+        chordTypes.setText(text.isEmpty() ? tr("No chord template fits this tuning within 20 cents.",
+                                               "Żaden akord ze słownika nie mieści się w tym stroju w 20 centach.")
+                                          : tr("Chords of this tuning, largest error:   ",
+                                               "Akordy tego stroju, największy błąd:   ") + text,
+                           juce::dontSendNotification);
+        chordTypes.setTooltip(tip.isEmpty() ? juce::String()
+                                            : tr("Chord types available on rule 3, with the largest error of "
+                                                 "any interval between two chord tones:\n",
+                                                 "Rodzaje akordów dostępne w regule 3, z największym błędem "
+                                                 "interwału między dwoma dźwiękami akordu:\n") + tip);
+    }
     juce::String chordTypeName(int type) const {
         static constexpr const char* polish[]{"kwinta",       "durowy",     "molowy",      "septymowy 4:5:6:7",
                                               "wielki septymowy", "mały septymowy molowy", "subminorowy",
@@ -546,12 +618,6 @@ struct MicrotonalChordPanel::Impl {
         grammar.addItemList({tr("Simple ratios", "Proste proporcje"), tr("Scale steps", "Stopnie skali"),
                              tr("Harmonic series", "Szereg harmoniczny")},
                             1);
-        palettePreset.clear(juce::dontSendNotification);
-        palettePreset.addItem(tr("All degrees", "Wszystkie stopnie"), 1);
-        palettePreset.addItem(tr("5 degrees from fifths", "5 stopni z kwint"), 5);
-        palettePreset.addItem(tr("7 degrees from fifths", "7 stopni z kwint"), 7);
-        palettePreset.addItem(tr("Custom degrees", "Własne stopnie"), 99);
-        palettePreset.setItemEnabled(99, false);
         auto choices = [](juce::ComboBox& box, const juce::StringArray& entries) {
             box.clear(juce::dontSendNotification);
             box.addItemList(entries, 1);
@@ -576,6 +642,8 @@ struct MicrotonalChordPanel::Impl {
                "complete pitch space. Applies to the next search; locked notes retain their pitches.",
                "Numery stopni w oktawie, od 0. Przykład w 19-EDO: 0 3 6 8 11 14 17. Puste pole używa całego "
                "stroju. Dotyczy następnej generacji; blokady zachowują wysokości."));
+        ratios.setTextToShowWhenEmpty(tr("Exact ratios, 1/1 to under 2/1", "Proporcje, od 1/1 do poniżej 2/1"),
+                                      muted);
         ratios.setTooltip(tr("2-72 increasing fractions from 1/1 to below 2/1. The octave repeats automatically.",
                              "Od 2 do 72 rosnących ułamków od 1/1 do wartości poniżej 2/1. Oktawa powtarza się "
                              "automatycznie."));
@@ -630,17 +698,17 @@ struct MicrotonalChordPanel::Impl {
         system.setSelectedId(settings.tuning.rational ? customRatios : preset ? settings.tuning.divisions : customEdo,
                              juce::dontSendNotification);
         grammar.setSelectedId(int(settings.grammar) + 1, juce::dontSendNotification);
-        int paletteId = settings.paletteCount ? 99 : 1;
-        for (int tones : {5, 7}) {
-            auto generated = settings;
-            std::string error;
-            const bool available = microtonal::setGeneratedPalette(generated, tones, error);
-            palettePreset.setItemEnabled(tones, available);
-            if (available && settings.paletteCount == tones &&
-                std::equal(settings.palette.begin(), settings.palette.begin() + tones, generated.palette.begin()))
-                paletteId = tones;
+        if (!pitch::sameTuning(shownTuning, settings.tuning) || shownBase != settings.baseHz ||
+            shownLanguage != language) {
+            shownTuning = settings.tuning;
+            shownBase = settings.baseHz;
+            shownLanguage = language;
+            scalecontrols::fillTonics(tonic, settings.tuning, settings.baseHz);
+            scaleIds = scalecontrols::fillScales(scale, settings.tuning, language);
+            showChordTypes();
         }
-        palettePreset.setSelectedId(paletteId, juce::dontSendNotification);
+        scalecontrols::showScale(scale, scaleIds, settings, processor.microtonalScale());
+        tonic.setSelectedId(settings.tonic + 1, juce::dontSendNotification);
         const auto description =
             settings.grammar == microtonal::PitchGrammar::scaleTonic
                 ? tr("Scale and tonic gives the phrase a tonal centre: strong beats favour degrees that sound "
@@ -677,11 +745,12 @@ struct MicrotonalChordPanel::Impl {
         divisions.setEnabled(!settings.tuning.rational);
         if (!degreePalette.hasKeyboardFocus(true))
             degreePalette.setText(juce::String(microtonal::degreePaletteText(settings)), false);
-        if (settings.tuning.rational && !ratios.hasKeyboardFocus(true))
+        if (settings.tuning.rational && !ratios.hasKeyboardFocus(true)) {
             ratios.setText(juce::String(microtonal::ratioText(settings.tuning)), false);
+            ratios.moveCaretToTop(false); // the narrow field starts at 1/1
+        }
         ratios.setVisible(settings.tuning.rational);
         applyRatios.setVisible(settings.tuning.rational);
-        palettePreset.setVisible(!settings.tuning.rational);
         base.setValue(settings.baseHz, juce::dontSendNotification);
         octaves.setValue(settings.octaves, juce::dontSendNotification);
         beats.setValue(settings.beats, juce::dontSendNotification);
@@ -779,9 +848,10 @@ void MicrotonalChordPanel::resized() {
     p.divisions.setBounds(12, 146, 104, 24);
     p.base.setBounds(124, 146, 134, 24);
     p.grammar.setBounds(12, 200, 246, 28);
-    p.ratios.setBounds(12, 256, 246, 28);
-    p.applyRatios.setBounds(172, 289, 86, 25);
-    p.palettePreset.setBounds(12, 256, 246, 28);
+    p.tonic.setBounds(12, 256, 70, 28);
+    p.scale.setBounds(90, 256, 168, 28);
+    p.ratios.setBounds(12, 290, 152, 25);
+    p.applyRatios.setBounds(172, 290, 86, 25);
     p.hostMeter.setBounds(196, 321, 68, 24);
     p.bars.setBounds(12, 346, 116, 28);
     p.meter.setBounds(142, 346, 116, 28);
@@ -815,6 +885,7 @@ void MicrotonalChordPanel::resized() {
     p.applyDegrees.setBounds(x + (cc + 8) * 2, 595, cc, 24);
     p.stats.setBounds(x, 626, rw - 220, 40);
     p.midiPads.setBounds(x + rw - 210, 632, 210, 28);
+    p.chordTypes.setBounds(x, 662, rw, 20);
 }
 void MicrotonalChordPanel::paint(juce::Graphics& g) {
     auto& p = *impl;
@@ -829,10 +900,7 @@ void MicrotonalChordPanel::paint(juce::Graphics& g) {
     label("Degrees / octave", "Stopnie / oktawa", 12, 124, 108);
     label("Base pitch / Hz", "Podstawa / Hz", 124, 124, 134);
     label("Melody and harmony rules", "Reguły melodii i harmonii", 12, 178, 246);
-    if (p.settings.tuning.rational)
-        label("Exact ratios (1/1 to under 2/1)", "Proporcje (od 1/1 do poniżej 2/1)", 12, 232, 246);
-    else
-        label("Degree palette", "Paleta stopni", 12, 232, 246);
+    label("Tonic / Scale", "Tonika / Skala", 12, 232, 246);
     label("Length / bars", "Długość / takty", 12, 324, 116);
     label("Meter", "Metrum", 142, 324, 54);
     label("Grid", "Siatka", 12, 380, 96);

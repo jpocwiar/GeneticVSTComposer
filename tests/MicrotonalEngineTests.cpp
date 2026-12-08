@@ -85,6 +85,54 @@ void testDegreePalettes() {
 
 // The tonic (D10): the palette lies above it, melodies close on it and the resolving chord
 // contains it.
+// Note names typed as degrees (step 6): counted from the tonic, in any order, tonic required.
+void testNamedDegrees() {
+    using namespace microtonal;
+    Settings s;
+    s.tuning = pitch::edo(19);
+    s.tonic = 3; // D
+    std::string error;
+    check(setDegreePalette(s, "D E F# G A B C#", error) && degreePaletteText(s) == "0 3 6 8 11 14 17",
+          "D major by name in 19-EDO");
+    check(setDegreePalette(s, "C# D A F# E B G", error) && degreePaletteText(s) == "0 3 6 8 11 14 17",
+          "names in another order");
+    check(setDegreePalette(s, "0 F# A", error) && degreePaletteText(s) == "0 6 11", "numbers and names mixed");
+    const auto before = degreePaletteText(s);
+    check(!setDegreePalette(s, "E F# G", error) && degreePaletteText(s) == before, "names without the tonic");
+    check(!setDegreePalette(s, "D H", error) && degreePaletteText(s) == before, "an unknown name was accepted");
+    s.tuning = pitch::edo(53);
+    s.tonic = 0;
+    check(setDegreePalette(s, "C D vE F G vA vB", error) && degreePaletteText(s) == "0 9 17 22 31 39 48",
+          "53-EDO 5-limit major by name");
+}
+
+// The old Chords-page presets "5 / 7 degrees from fifths" (step 6 replaced them with Tonic and
+// Scale): each palette they produced is a scale of the catalog, so nothing a user could pick is lost.
+void testFifthsPresetsInCatalog() {
+    using namespace microtonal;
+    int missing = 0;
+    for (int n = 2; n <= 72; ++n)
+        for (int tones : {5, 7}) {
+            Settings s;
+            s.tuning = pitch::edo(n);
+            std::string error;
+            if (!setGeneratedPalette(s, tones, error))
+                continue;
+            const std::vector<int> degrees(s.palette.begin(), s.palette.begin() + s.paletteCount);
+            if (s.paletteCount == 0 || pitch::identifyScale(s.tuning, degrees))
+                continue;
+            ++missing;
+            std::cout << n << "-EDO " << tones << " from fifths not in the catalog: " << degreePaletteText(s)
+                      << '\n';
+        }
+    check(missing == 0, "a palette of the old fifths presets is missing from the scale catalog");
+    // Only where no MOS covers it: 13-EDO lists 7 fifths, 12-EDO does not repeat its diatonic scale.
+    const auto has = [](int n, const char* id) { return pitch::findScale(pitch::edo(n), id).has_value(); };
+    check(has(13, "fifths:7") && has(10, "fifths:5") && !has(12, "fifths:7") && !has(12, "fifths:5") &&
+              !has(19, "fifths:7"),
+          "fifths scales appear only where the catalog lacks the chain");
+}
+
 void testTonic() {
     using namespace microtonal;
     std::atomic<bool> cancelled{false};
@@ -709,6 +757,8 @@ int main() {
         testCombinedLimits();
         testDegreePalettes();
         testTonic();
+        testNamedDegrees();
+        testFifthsPresetsInCatalog();
         testScaleAndTonicRule();
         testChordTemplates();
         testPitchGrammars();

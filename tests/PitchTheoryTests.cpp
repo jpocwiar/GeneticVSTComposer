@@ -56,6 +56,19 @@ void westernScales() {
     check(pitch::findScale(pitch::edo(24), "western:13")->degrees == std::vector<int>{0, 4, 8, 12, 16, 20},
           "24-EDO whole-tone scale");
     check(!pitch::findScale(pitch::edo(13), "western:0"), "13-EDO has no letter names, so no spelled scales");
+    // 5-limit major and minor where 5/4 is a step below the Pythagorean third (D9 addition).
+    const auto just53 = pitch::findScale(pitch::edo(53), "western5:0");
+    check(just53 && just53->degrees == std::vector<int>{0, 9, 17, 22, 31, 39, 48} &&
+              just53->name == "Major (5-limit)",
+          "53-EDO 5-limit major");
+    check(pitch::findScale(pitch::edo(53), "western5:1")->degrees == std::vector<int>{0, 9, 14, 22, 31, 36, 45},
+          "53-EDO 5-limit minor");
+    check(pitch::findScale(pitch::edo(22), "western5:0")->degrees == std::vector<int>{0, 4, 7, 9, 13, 16, 20},
+          "22-EDO 5-limit major");
+    check(pitch::findScale(pitch::edo(41), "western5:0").has_value(), "41-EDO 5-limit major");
+    for (const int n : {12, 17, 19, 24, 31})
+        check(!pitch::findScale(pitch::edo(n), "western5:0"),
+              std::to_string(n) + "-EDO lists a 5-limit major it does not need");
     for (const int n : menuEdos)
         check(pitch::scaleCatalog(pitch::edo(n)).back().id == "all", std::to_string(n) + "-EDO lacks All degrees");
 }
@@ -167,6 +180,49 @@ void names() {
               pitch::intervalName(pitch::edo(53), 17) == "vM3" &&
               (pitch::intervalName(pitch::edo(24), 7) == "^m3" || pitch::intervalName(pitch::edo(24), 7) == "vM3"),
           "interval names " + pitch::intervalName(pitch::edo(22), 7) + " " + pitch::intervalName(pitch::edo(24), 7));
+}
+
+// Scale spellings and names typed as degrees (step 6).
+void spellingAndParsing() {
+    const auto twelve = pitch::edo(12);
+    const auto phrygian = *pitch::findScale(twelve, "western:10");
+    check(pitch::scaleNoteName(twelve, c3, 1, 0, phrygian) == "Db3", "C Phrygian spells D flat");
+    check(pitch::noteName(twelve, c3, 1, 0) == "C#3" || pitch::noteName(twelve, c3, 1, 0) == "Db3",
+          "plain name of degree 1");
+    const auto lydian = *pitch::findScale(twelve, "western:7");
+    check(pitch::scaleNoteName(twelve, c3, 6, 0, lydian) == "F#3", "C Lydian spells F sharp");
+    // D Phrygian in 12-EDO: D Eb F G A Bb C; Eb, not D#.
+    check(pitch::scaleNoteName(twelve, c3, 3, 2, phrygian, false) == "Eb", "D Phrygian spells E flat");
+    const auto t53 = pitch::edo(53);
+    const auto just = *pitch::findScale(t53, "western5:0");
+    check(pitch::scaleNoteName(t53, c3, 17, 0, just) == "vE3" && pitch::scaleNoteName(t53, c3, 39, 0, just) == "vA3",
+          "53-EDO 5-limit major spells vE and vA");
+    // Off the scale the plain spelling stays.
+    check(pitch::scaleNoteName(twelve, c3, 1, 0, lydian) == pitch::noteName(twelve, c3, 1, 0),
+          "a degree outside the scale changed its name");
+
+    const auto t31 = pitch::edo(31);
+    auto degree = [](const pitch::Tuning& t, const char* name) { return pitch::degreeOfName(t, c3, name).value_or(-1); };
+    check(degree(t31, "C") == 0 && degree(t31, "vE") == 9 && degree(t31, "E") == 10 && degree(t31, "C#") == 2 &&
+              degree(t31, "Db") == 3 && degree(t31, "^C") == 1 && degree(t31, "e") == 10,
+          "31-EDO names to degrees");
+    check(degree(t31, "C4") == 31 && degree(t31, "vE3") == 9 && degree(t31, "B2") == -1,
+          "names with octaves");
+    check(degree(twelve, "A3") == 9 && degree(twelve, "Bb") == 10 && degree(twelve, "B\xe2\x99\xad") == 10,
+          "12-EDO names and the flat sign");
+    check(degree(t31, "H") == -1 && degree(t31, "") == -1 && degree(t31, "vv") == -1, "nonsense names");
+    check(degree(pitch::edo(13), "C") == -1, "13-EDO has no letter names");
+    pitch::Tuning ratios;
+    std::string error;
+    check(pitch::parseRatios("1/1 9/8 5/4 3/2", ratios, error), "ratios");
+    check(degree(ratios, "5/4") == 2 && degree(ratios, "7/4") == -1, "ratio names");
+    // Names round-trip for every degree of the menu EDOs with letters.
+    for (const int n : {12, 17, 19, 22, 24, 31, 53}) {
+        const auto t = pitch::edo(n);
+        for (int d = 0; d < 2 * n; ++d)
+            check(pitch::degreeOfName(t, c3, pitch::noteName(t, c3, d, 0)) == d,
+                  std::to_string(n) + "-EDO name of degree " + std::to_string(d) + " does not read back");
+    }
 }
 
 void entropy() {
@@ -284,7 +340,7 @@ void printCatalog() {
                 std::cout << " [" << s.family << " " << s.pattern << "]";
             std::cout << "  ";
             for (const int d : s.degrees)
-                std::cout << pitch::noteName(t, c3, d, 0, false) << ' ';
+                std::cout << pitch::scaleNoteName(t, c3, d, 0, s, false) << ' ';
             std::cout << '\n';
         }
         std::cout << "  chords:";
@@ -306,6 +362,7 @@ int main(int argc, char** argv) {
         westernScales();
         mos();
         names();
+        spellingAndParsing();
         chords();
         fit();
         std::cout << "Pitch theory tests passed\n";

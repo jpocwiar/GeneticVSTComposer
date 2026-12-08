@@ -81,6 +81,39 @@ void PianoRoll::setClip(const composer::Clip& c, bool resetView) {
     high = std::min(127, std::max(low + 17, high + 3));
     repaint();
 }
+void PianoRoll::setPitchSpace(PitchSpace next) {
+    const bool same = pitch::sameTuning(next.tuning, space.tuning) && next.baseHz == space.baseHz &&
+                      next.tonic == space.tonic && next.degrees == space.degrees && next.name == space.name &&
+                      (next.scale ? next.scale->id : "") == (space.scale ? space.scale->id : "");
+    if (same)
+        return;
+    space = std::move(next);
+    repaint();
+}
+void PianoRoll::setTransposition(int steps) {
+    if (transposition != steps) {
+        transposition = steps;
+        if (tuned)
+            repaint();
+    }
+}
+bool PianoRoll::ownSpace() const {
+    return tuned && pitch::sameTuning(space.tuning, clip.tuning) && space.baseHz == clip.baseHz;
+}
+juce::String PianoRoll::degreeName(int degree, bool withOctave) const {
+    if (!ownSpace())
+        return juce::String::fromUTF8(pitch::noteName(clip.tuning, clip.baseHz, degree, 0, withOctave).c_str());
+    return juce::String::fromUTF8(
+        (space.scale ? pitch::scaleNoteName(clip.tuning, clip.baseHz, degree, space.tonic, *space.scale, withOctave)
+                     : pitch::noteName(clip.tuning, clip.baseHz, degree, space.tonic, withOctave))
+            .c_str());
+}
+bool PianoRoll::inScale(int degree) const {
+    if (!ownSpace() || space.degrees.empty())
+        return true;
+    const int relative = ((degree - space.tonic) % divisions + divisions) % divisions;
+    return std::find(space.degrees.begin(), space.degrees.end(), relative) != space.degrees.end();
+}
 void PianoRoll::setReference(const composer::Clip& c, bool visible) {
     reference = c;
     showReference = visible;
@@ -152,21 +185,35 @@ void PianoRoll::paint(juce::Graphics& g) {
     g.fillAll(background.darker(0.12f));
     const auto r = gridArea();
     const float row = r.getHeight() / (high - low + 1);
+    // In a dense tuning (31- or 53-EDO) a row is too low for a name, but the rows of the scale are
+    // several rows apart: they are named when their smallest step leaves room for the text.
+    int scaleStep = 0;
+    if (tuned && ownSpace() && !space.degrees.empty()) {
+        scaleStep = divisions - space.degrees.back() + space.degrees.front();
+        for (size_t i = 1; i < space.degrees.size(); ++i)
+            scaleStep = std::min(scaleStep, space.degrees[i] - space.degrees[i - 1]);
+    }
     for (int p = low; p <= high; ++p) {
         const float y = r.getY() + (high - p) * row;
         if (tuned) {
-            // Degree lanes: octave degrees stand out, numbers where there is room.
-            const bool octave = p % divisions == 0;
-            g.setColour(octave ? juce::Colour(0xff1d2333) : juce::Colour(0xff19212e));
+            // Degree lanes named by D11: tonic rows stand out, scale rows are lighter than the rest,
+            // names where there is room.
+            const bool own = ownSpace();
+            const int tonic = own ? space.tonic : 0;
+            const bool home = ((p - tonic) % divisions + divisions) % divisions == 0;
+            const bool scaleRow = inScale(p);
+            g.setColour(home ? juce::Colour(0xff1d2333) : scaleRow ? juce::Colour(0xff19212e) : juce::Colour(0xff131a26));
             g.fillRect(r.getX(), y, r.getWidth(), row);
-            g.setColour(octave ? violet.withAlpha(0.35f) : surface.darker(0.1f));
+            g.setColour(home ? violet.withAlpha(0.35f) : scaleRow ? juce::Colour(0xff2c3646) : surface.darker(0.22f));
             g.fillRoundedRectangle(2.0f, y + 0.5f, 42.0f, std::max(1.0f, row - 1.0f), 1.5f);
-            if (octave || row > 11) {
-                g.setFont(font(10));
-                g.setColour(octave ? text : muted);
-                g.drawText(juce::String(p), 4, int(y), 36, int(row), juce::Justification::centredRight);
+            if (home || row > 11 || (scaleRow && scaleStep > 0 && row * float(scaleStep) >= 10.0f)) {
+                const float height = std::max(row, 10.0f);
+                g.setFont(font(row > 11 ? 10.0f : 9.0f));
+                g.setColour(home ? text : scaleRow ? muted : muted.withAlpha(0.6f));
+                g.drawFittedText(degreeName(p, true), 3, int(y + row / 2 - height / 2), 38, int(height),
+                                 juce::Justification::centredRight, 1, 0.7f);
             }
-            g.setColour(octave ? violet.withAlpha(0.3f) : line.withAlpha(0.3f));
+            g.setColour(home ? violet.withAlpha(0.3f) : line.withAlpha(0.3f));
             g.drawHorizontalLine(int(y), r.getX(), r.getRight());
             continue;
         }
@@ -220,11 +267,14 @@ void PianoRoll::paint(juce::Graphics& g) {
     if (tuned) {
         // Chord symbols belong to 12-TET. A phrase in another tuning names its pitch space instead.
         g.setColour(violet);
-        const auto space = (clip.tuning.rational ? juce::String(clip.tuning.divisions) + " " +
-                                                       interfaceText("ratios", interfaceLanguage)
-                                                 : juce::String(clip.tuning.divisions) + "-EDO") +
-                           "  /  " + juce::String(clip.baseHz, 2) + " Hz";
-        // The chosen note: degree notation, cents from the base, frequency and the nearest simple ratio.
+        auto title = (clip.tuning.rational ? juce::String(clip.tuning.divisions) + " " +
+                                                 interfaceText("ratios", interfaceLanguage)
+                                           : juce::String(clip.tuning.divisions) + "-EDO");
+        if (ownSpace() && space.name.isNotEmpty())
+            title += "  /  " + space.name;
+        title += "  /  " + juce::String(clip.baseHz, 2) + " Hz";
+        // The chosen note: name, degree notation, cents from the base, frequency and the nearest
+        // simple ratio.
         juce::String detail;
         if (chosen >= 0 && chosen < clip.count) {
             const int d = clip.notes[chosen].pitch;
@@ -237,13 +287,20 @@ void PianoRoll::paint(juce::Graphics& g) {
                 notation = juce::String(ratio.numerator) + "/" + juce::String(ratio.denominator) + " x 2^" +
                            juce::String(d / n);
             }
-            detail = "     |     " + notation + "   " + juce::String(from, 1) + " c   " +
+            const auto name = pitch::hasNoteNames(clip.tuning) ? degreeName(d, true) + "   " : juce::String();
+            detail = "     |     " + name + notation + "   " + juce::String(from, 1) + " c   " +
                      juce::String(pitch::frequency(clip.tuning, clip.baseHz, d), 2) + " Hz   " +
                      interfaceText("approx. ", interfaceLanguage) + juce::String(match.ratio.numerator) + "/" +
                      juce::String(match.ratio.denominator) + " (" + juce::String(match.errorCents, 1) + " c)";
         }
-        g.drawText(interfaceText("DEGREES", interfaceLanguage) + "  /  " + space + detail, int(r.getX()) + 4, 25,
-                   int(r.getWidth()) - 8, 17, juce::Justification::centredLeft);
+        // Keys 60 and up move the phrase by steps of its tuning (D7): the interval by name.
+        if (transposition != 0) {
+            const auto interval = juce::String::fromUTF8(pitch::intervalName(clip.tuning, transposition).c_str());
+            detail += "     |     " + interfaceText("KEYS", interfaceLanguage) + " +" + juce::String(transposition) +
+                      (interval.isNotEmpty() ? "  " + interval : juce::String());
+        }
+        g.drawFittedText(interfaceText("DEGREES", interfaceLanguage) + "  /  " + title + detail, int(r.getX()) + 4,
+                         25, int(r.getWidth()) - 8, 17, juce::Justification::centredLeft, 1, 0.8f);
     } else if (harmony.count > 0) {
         for (double offset = 0; offset < clip.length; offset += std::max(0.25, harmony.length)) {
             for (int i = 0; i < harmony.count; ++i) {
@@ -319,7 +376,7 @@ void PianoRoll::paint(juce::Graphics& g) {
             g.setFont(font(9, true));
             g.setColour(background);
             // A phrase in another tuning names its degree, as the rows do, not a 12-TET key.
-            g.drawText(tuned ? juce::String(n.pitch) : noteName(n, microtonal), bounds.toNearestInt().reduced(3, 0),
+            g.drawText(tuned ? degreeName(n.pitch, true) : noteName(n, microtonal), bounds.toNearestInt().reduced(3, 0),
                        juce::Justification::centredLeft);
         }
     }
